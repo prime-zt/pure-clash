@@ -100,19 +100,6 @@ pub(crate) fn set_system_proxy_endpoints(
     windows::set_system_proxy(http_server)
 }
 
-/// Linux 对齐 Clash Verge Rev 使用 gVisor；Windows 保持已验证的 mixed 栈，
-/// 避免 Linux 修复改变现有 Wintun 行为。
-pub(crate) fn tun_stack() -> &'static str {
-    #[cfg(target_os = "linux")]
-    {
-        "gvisor"
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        "mixed"
-    }
-}
-
 /// Linux 使用与 Clash Verge Rev 一致的双栈 fake-IP；Windows 维持已有的
 /// fake-IP v4 行为，避免 Linux 修复改变 Wintun 配置。
 pub(crate) fn tun_dns_ipv6() -> bool {

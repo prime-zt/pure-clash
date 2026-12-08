@@ -9,7 +9,7 @@ use crate::{
         ICON_EYE, ICON_EYE_OFF, ICON_FILE_CODE, ICON_GIT_BRANCH, ICON_INFO, ICON_LAYOUT,
         ICON_MESSAGE, ICON_SETTINGS,
     },
-    config::{AppConfig, CustomListener, Language, LoadedConfig, ProfileMeta},
+    config::{AppConfig, CustomListener, Language, LoadedConfig, ProfileMeta, TunStack},
     kernel::is_available,
     mihomo::{
         MihomoProcess,
@@ -377,12 +377,16 @@ impl PureClash {
                 None
             }
         };
-        // 强制进程名开关与自定义监听以 app.json 为唯一事实来源：启动时对齐到基线，
+        // 强制进程名开关、TUN 协议栈与自定义监听以 app.json 为唯一事实来源：启动时对齐到基线，
         // 后续 runtime 生成便与界面状态一致。
         if let Some(baseline) = baseline.as_mut() {
             let mut baseline_dirty = false;
             if baseline.find_process_always != config.find_process_always {
                 baseline.find_process_always = config.find_process_always;
+                baseline_dirty = true;
+            }
+            if baseline.tun_stack != config.tun_stack {
+                baseline.tun_stack = config.tun_stack;
                 baseline_dirty = true;
             }
             if baseline.listeners != config.listeners {
@@ -1917,6 +1921,105 @@ impl PureClash {
             self.restart_core(cx);
         }
         Ok(())
+    }
+
+    /// TUN 协议栈选择器是否允许操作；TUN 正在授权/启动或基线缺失时禁用。
+    pub(super) fn tun_stack_operable(&self) -> bool {
+        self.baseline.is_some()
+            && self.tun_switch_state() != SwitchState::Starting
+            && (!self.tun_configured || self.core_operable())
+    }
+
+    /// 切换 TUN 协议栈：持久化到 app.json 并同步本地基线；
+    /// TUN 未开启时不打扰运行中的普通内核，TUN 已开启时先走 `-t` 校验再重启内核生效。
+    pub(super) fn set_tun_stack(&mut self, stack: TunStack, cx: &mut Context<Self>) {
+        if self.config.tun_stack == stack || !self.tun_stack_operable() {
+            return;
+        }
+        let Some(previous_baseline) = self.baseline.clone() else {
+            log_warn!("tun", "拒绝切换 TUN 协议栈：本地基线不可用");
+            self.integration_error = Some(t!("app.baseline_missing").into_owned());
+            cx.notify();
+            return;
+        };
+
+        let previous_stack = self.config.tun_stack;
+        let mut desired_baseline = previous_baseline.clone();
+        desired_baseline.tun_stack = stack;
+
+        if !self.tun_configured {
+            // TUN 未启用时 runtime.yaml 不含 tun.stack，只需落盘 app.json 并更新内存基线，
+            // 避免无谓重写运行时配置或重启普通内核。
+            self.config.tun_stack = stack;
+            if let Err(error) = self.config.save(&self.paths.config_file) {
+                self.config.tun_stack = previous_stack;
+                log_warn!("tun", "保存 TUN 协议栈设置失败：{error:#}");
+                self.integration_error = Some(concise_error(&format!("{error:#}"), 160));
+                cx.notify();
+                return;
+            }
+            self.baseline = Some(desired_baseline);
+            self.integration_error = None;
+            log_info!(
+                "tun",
+                "TUN 协议栈已设置为 {}（将在下次开启 TUN 时生效）",
+                stack.as_str()
+            );
+            cx.notify();
+            return;
+        }
+
+        // TUN 已启用：先合并并用同版本内核 `-t` 终审，校验不通过时不改动磁盘。
+        let runtime = match profile::prepare_runtime(
+            &self.paths,
+            Some(&desired_baseline),
+            &self.config.mihomo_version,
+            self.active_profile.as_deref(),
+        ) {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                log_error!("tun", "切换 TUN 协议栈前配置校验失败：{error:#}");
+                self.integration_error = Some(concise_error(&format!("{error:#}"), 180));
+                cx.notify();
+                return;
+            }
+        };
+
+        self.config.tun_stack = stack;
+        if let Err(error) = self.config.save(&self.paths.config_file) {
+            self.config.tun_stack = previous_stack;
+            log_error!("tun", "保存 TUN 协议栈设置失败：{error:#}");
+            self.integration_error = Some(concise_error(&format!("{error:#}"), 160));
+            cx.notify();
+            return;
+        }
+        if let Err(error) = save_baseline(&self.paths, &desired_baseline) {
+            self.config.tun_stack = previous_stack;
+            let _ = self.config.save(&self.paths.config_file);
+            log_error!("tun", "写入 TUN 协议栈本地基线失败：{error:#}");
+            self.integration_error = Some(concise_error(&format!("{error:#}"), 160));
+            cx.notify();
+            return;
+        }
+        if let Err(error) = write_runtime(&self.paths, &runtime) {
+            self.config.tun_stack = previous_stack;
+            let _ = self.config.save(&self.paths.config_file);
+            let _ = save_baseline(&self.paths, &previous_baseline);
+            log_error!("tun", "写入 TUN 协议栈运行时配置失败：{error:#}");
+            self.integration_error = Some(concise_error(&format!("{error:#}"), 160));
+            cx.notify();
+            return;
+        }
+
+        self.baseline = Some(desired_baseline);
+        // 与开启 TUN 一致：重启后由 controller 再次确认新协议栈下的 TUN 真实就绪。
+        self.tun_state = SwitchState::Off;
+        self.integration_error = None;
+        log_info!("tun", "TUN 协议栈已切换为 {}，重启内核生效", stack.as_str());
+        if self.core_active() {
+            self.restart_core(cx);
+        }
+        cx.notify();
     }
 
     /// 强制进程名开关：app.json 先行持久化，基线与 runtime 走同一 `-t` 事务；

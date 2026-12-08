@@ -65,6 +65,47 @@ impl Theme {
     }
 }
 
+/// TUN 虚拟网卡使用的协议栈；JSON 与 Mihomo YAML 均以小写名称保存，默认使用 `mips`。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum TunStack {
+    /// Mihomo 自研 IP 协议栈，v1.19.32 起为上游内核默认值。
+    #[default]
+    Mips,
+    /// 系统协议栈处理 TCP、gVisor 处理 UDP。
+    Mixed,
+    /// 使用操作系统原生协议栈。
+    System,
+    /// 使用用户态 gVisor 协议栈。
+    Gvisor,
+}
+
+impl TunStack {
+    pub(crate) fn all() -> [Self; 4] {
+        [Self::Mips, Self::Mixed, Self::System, Self::Gvisor]
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Mips => "mips",
+            Self::Mixed => "mixed",
+            Self::System => "system",
+            Self::Gvisor => "gvisor",
+        }
+    }
+
+    /// 忽略大小写解析 Mihomo 配置中的 `tun.stack`；未知值返回 None。
+    pub(crate) fn from_str(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "mips" => Some(Self::Mips),
+            "mixed" => Some(Self::Mixed),
+            "system" => Some(Self::System),
+            "gvisor" => Some(Self::Gvisor),
+            _ => None,
+        }
+    }
+}
+
 /// 用户自定义的入站监听项。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CustomListener {
@@ -125,6 +166,8 @@ pub(crate) struct AppConfig {
     /// 强制为每条连接匹配发起进程（注入 `find-process-mode: always`）；
     /// 关闭时不注入，使用内核默认行为。开关以此文件为唯一事实来源。
     pub(crate) find_process_always: bool,
+    /// TUN 虚拟网卡协议栈；以此文件为唯一事实来源，默认 `mips`，开启 TUN 时写入运行时配置。
+    pub(crate) tun_stack: TunStack,
     /// 是否在启动与内核就绪后自动开启系统代理；随用户在界面手动开启/关闭而持久化。
     #[serde(default)]
     pub(crate) system_proxy: bool,
@@ -148,6 +191,7 @@ impl Default for AppConfig {
             theme: Theme::default(),
             language: Language::default(),
             find_process_always: false,
+            tun_stack: TunStack::default(),
             system_proxy: false,
             listeners: Vec::new(),
             profiles: Vec::new(),
@@ -386,6 +430,28 @@ mod tests {
         config.save(&file).unwrap();
         let restored: AppConfig = serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
         assert!(restored.system_proxy);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn tun_stack_defaults_to_mips_and_survives_config_save() {
+        let empty_config: AppConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty_config.tun_stack, TunStack::Mips);
+        assert_eq!(AppConfig::default().tun_stack, TunStack::Mips);
+
+        let root = test_dir("tun-stack-config");
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("app.json");
+        for stack in TunStack::all() {
+            let mut config = AppConfig::default();
+            config.tun_stack = stack;
+            config.save(&file).unwrap();
+            let raw = fs::read_to_string(&file).unwrap();
+            let json: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(json["tun_stack"], stack.as_str());
+            let restored: AppConfig = serde_json::from_str(&raw).unwrap();
+            assert_eq!(restored.tun_stack, stack);
+        }
         fs::remove_dir_all(root).unwrap();
     }
 

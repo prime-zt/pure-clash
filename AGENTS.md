@@ -51,7 +51,7 @@
 ## Stack and commands
 
 - Rust 2024 edition. GPUI and `gpui_platform` use Zed `v1.17.2` commit `c8e44cfa7bda9b2e22c8d6934d78969352e7f61a`. `rust-i18n = 4.2.1`, Windows `tray-icon = 0.24.2`; Unix process handling uses `libc`, non-Windows directory resolution uses `directories = 6.0`.
-- Package version: `0.3.1`. The matching release tag is `v0.3.1`.
+- Package version: `0.3.2`. The matching release tag is `v0.3.2`.
 - Keep the single-package structure. Platform-neutral code stays in `src/platform/mod.rs`; add OS submodules only for real integrations.
 - Verify every Mihomo API, CLI option, and config field against the official documentation and pinned kernel. Check GPUI examples at the pinned revision before changing APIs; GPUI remains pre-1.0.
 - Run: `cargo run`. Check: `cargo check`. Tests: `cargo test`. Format: `cargo fmt --check`. Release build: `cargo build --release`.
@@ -102,17 +102,17 @@
 - Linux follows the Clash Verge Rev root-service model: first use `pkexec` to install a root-owned systemd service and locked kernel copy; subsequent requests use UID-scoped Unix-socket IPC with `SO_PEERCRED`. The client supplies a runtime bundle, not a kernel executable path.
 - Materialize Linux bundles under `/var/lib/pure-clash-service/users/<uid>/runtime`. Reject missing TUN, non-loopback control listeners, and escaping resource paths. Stage a complete bundle, validate with the locked kernel, then replace runtime and launch. Restore the previous runtime and try restarting it if launch fails. Reap the kernel if the GUI PID disappears.
 - Keep the Linux service/kernel running as root; do not drop UID, add ambient capabilities, or replace system network tools. No `nmcli` DNS adjustment is needed. Incompatible service/protocol/kernel versions require a refreshed installation.
-- Linux uses `gvisor`, automatic routes/interface detection, default Mihomo device/addresses, and dual-stack fake-IP DNS, matching the verified configuration. Turning TUN off restores `ipv6=false` and preserves subscription DNS. Refuse a second TUN when another client's `Meta` device exists.
+- `AppConfig.tun_stack` is the source of truth for `tun.stack` across platforms, defaulting to `mips` and selectable among `mips`, `mixed`, `system`, and `gvisor` in Settings; switching while TUN is off persists without restarting an ordinary kernel, while switching while TUN is enabled validates with `-t`, atomically persists app config/baseline/runtime with rollback, and restarts the kernel. Linux keeps automatic routes/interface detection, default Mihomo device/addresses, and dual-stack fake-IP DNS. Turning TUN off restores `ipv6=false` and preserves subscription DNS. Refuse a second TUN when another client's `Meta` device exists.
 
 ## TUN DNS policy
 
 - The baseline owns DNS while TUN is enabled. Windows sets `strict-route=true` so kernel WFP rules prevent multihomed DNS leakage; other platforms keep their existing routing policy. Strict routing can affect VirtualBox networking.
-- Explicitly list `udp://any:53` and `tcp://any:53`; pinned Mihomo 1.19.30 strips the protocol prefix and matches both protocols. This intercepts port 53 traffic passing through TUN, not arbitrary application DoH/DoT.
+- Explicitly list `udp://any:53` and `tcp://any:53`; pinned Mihomo 1.19.34 strips the protocol prefix and matches both protocols. This intercepts port 53 traffic passing through TUN, not arbitrary application DoH/DoT.
 - Ordinary queries use `https://1.1.1.1/dns-query` and `https://8.8.8.8/dns-query`. `respect-rules=true` routes DoH connections according to the mode and upstream destination-IP rules. Global follows GLOBAL; explicit DIRECT rules still apply. Do not claim all DNS is forced through a proxy.
 - `default-nameserver` and `proxy-server-nameserver` use direct encrypted `https://223.5.5.5/dns-query` for bootstrap/node hostname lookup without recursive proxy resolution. They are not fallback resolvers for failed ordinary queries.
 - TUN replaces subscription DNS; disabling TUN restores subscription DNS. Browser DoH/DoT remains ordinary routed traffic.
 - `cargo test tun_dns_uses_proxy_and_does_not_fall_back_to_bootstrap -- --ignored` checks the bundled kernel and rule/global DoH routing without system TUN. Windows WFP, multihomed routing, and the real test website still need device testing.
-- References: official Mihomo DNS/TUN documentation and v1.19.30 `config/config.go`, `tunnel/dns_dialer.go`, and `listener/sing_tun/{server,dns}.go`.
+- References: official Mihomo DNS/TUN documentation and v1.19.34 `config/config.go`, `tunnel/dns_dialer.go`, and `listener/sing_tun/{server,dns}.go`.
 
 ## System proxy and desktop integration
 

@@ -11,7 +11,7 @@ use serde_yaml::{Mapping, Value};
 use uuid::Uuid;
 
 use super::controller::Mode;
-use crate::config::CustomListener;
+use crate::config::{CustomListener, TunStack};
 use crate::platform::AppPaths;
 
 pub(crate) const SUBSCRIPTION_DIRECT_LISTENER: &str = "pure-clash-subscription-direct";
@@ -32,6 +32,8 @@ pub(crate) struct LocalBaseline {
     pub(crate) secret: String,
     /// TUN 模式开关；由用户显式授权，重启内核时经此字段注入配置。
     pub(crate) tun_enable: bool,
+    /// TUN 虚拟网卡协议栈；由 app.json 对齐到基线，开启 TUN 时注入 `tun.stack`。
+    pub(crate) tun_stack: TunStack,
     /// 强制进程匹配开关；开启时向 runtime 注入 `find-process-mode: always`，
     /// 由 app.json 的开关在启动时对齐到基线。
     pub(crate) find_process_always: bool,
@@ -64,6 +66,7 @@ pub(crate) fn ensure_baseline(paths: &AppPaths) -> Result<LocalBaseline> {
         controller_addr: "127.0.0.1:9097".to_owned(),
         secret: Uuid::new_v4().to_string(),
         tun_enable: false,
+        tun_stack: TunStack::default(),
         find_process_always: false,
         listeners: Vec::new(),
     };
@@ -170,10 +173,7 @@ impl LocalBaseline {
         let mut tun = Mapping::new();
         tun.insert(Value::from("enable"), Value::from(self.tun_enable));
         if self.tun_enable {
-            tun.insert(
-                Value::from("stack"),
-                Value::from(crate::platform::tun_stack()),
-            );
+            tun.insert(Value::from("stack"), Value::from(self.tun_stack.as_str()));
             tun.insert(Value::from("auto-route"), Value::from(true));
             tun.insert(
                 Value::from("strict-route"),
@@ -182,7 +182,7 @@ impl LocalBaseline {
             tun.insert(Value::from("auto-detect-interface"), Value::from(true));
             tun.insert(
                 Value::from("dns-hijack"),
-                // 显式接管两种协议；1.19.30 内核会去掉协议前缀后统一匹配端口。
+                // 显式接管两种协议；1.19.34 内核会去掉协议前缀后统一匹配端口。
                 Value::Sequence(vec![
                     Value::from("udp://any:53"),
                     Value::from("tcp://any:53"),
@@ -348,12 +348,18 @@ fn parse_baseline(content: &str) -> Result<LocalBaseline> {
         .and_then(Value::as_str)
         .filter(|secret| !secret.is_empty())
         .ok_or_else(|| anyhow::anyhow!("基线配置缺少有效的 secret"))?;
-    // 旧版本基线文件没有 tun 字段，缺省视为关闭。
+    // 旧版本基线文件没有 tun 字段，缺省视为关闭；stack 缺失或未知时回退默认 mips。
     let tun_enable = mapping
         .get(Value::from("tun"))
         .and_then(|tun| tun.get("enable"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let tun_stack = mapping
+        .get(Value::from("tun"))
+        .and_then(|tun| tun.get("stack"))
+        .and_then(Value::as_str)
+        .and_then(TunStack::from_str)
+        .unwrap_or_default();
     // find-process-mode 仅在显式为 always 时视为开启；其余值（含缺失）关闭。
     let find_process_always = mapping
         .get(Value::from("find-process-mode"))
@@ -407,6 +413,7 @@ fn parse_baseline(content: &str) -> Result<LocalBaseline> {
         controller_addr: controller_addr.to_owned(),
         secret: secret.to_owned(),
         tun_enable,
+        tun_stack,
         find_process_always,
         listeners,
     })
@@ -622,6 +629,7 @@ mod tests {
             controller_addr: "127.0.0.1:9097".to_owned(),
             secret: "test-secret".to_owned(),
             tun_enable: false,
+            tun_stack: TunStack::default(),
             find_process_always: false,
             listeners: Vec::new(),
         }
@@ -801,10 +809,7 @@ proxy-groups:
             .and_then(Value::as_mapping)
             .expect("应注入 TUN 配置");
         assert_eq!(tun.get(Value::from("enable")), Some(&Value::from(true)));
-        #[cfg(target_os = "linux")]
-        assert_eq!(tun.get(Value::from("stack")), Some(&Value::from("gvisor")));
-        #[cfg(not(target_os = "linux"))]
-        assert_eq!(tun.get(Value::from("stack")), Some(&Value::from("mixed")));
+        assert_eq!(tun.get(Value::from("stack")), Some(&Value::from("mips")));
         assert_eq!(tun.get(Value::from("auto-route")), Some(&Value::from(true)));
         assert_eq!(
             tun.get(Value::from("strict-route")),
@@ -875,6 +880,34 @@ proxy-groups:
         // 基线文件序列化往返保留 TUN 开关。
         let roundtrip = parse_baseline(&enabled.to_yaml()).expect("基线往返应成功");
         assert_eq!(roundtrip, enabled);
+    }
+
+    #[test]
+    fn tun_stack_selection_roundtrips_and_defaults_to_mips() {
+        for stack in TunStack::all() {
+            let mut local = baseline();
+            local.tun_enable = true;
+            local.tun_stack = stack;
+
+            let merged = merge_runtime("rules:\n- MATCH,DIRECT", &local).expect("应完成合并");
+            let value: Value = serde_yaml::from_str(&merged).expect("合并产物应是有效 YAML");
+            assert_eq!(value["tun"]["stack"], Value::from(stack.as_str()));
+
+            let parsed = parse_baseline(&local.to_yaml()).expect("基线往返应成功");
+            assert_eq!(parsed.tun_stack, stack);
+        }
+
+        // 旧基线缺少 stack 或包含未知值时一律回退默认 mips。
+        let legacy = "\
+mixed-port: 7890
+external-controller: 127.0.0.1:9097
+secret: legacy-secret
+tun:
+  enable: true
+  stack: unknown-stack
+";
+        let parsed = parse_baseline(legacy).expect("未知协议栈应回退默认值");
+        assert_eq!(parsed.tun_stack, TunStack::Mips);
     }
 
     #[test]

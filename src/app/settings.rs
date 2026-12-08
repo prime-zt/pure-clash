@@ -7,7 +7,7 @@ use super::*;
 use crate::assets::{
     ICON_FOLDER, ICON_GIT_BRANCH, ICON_PLUS, ICON_REFRESH_CW, ICON_SETTINGS, ICON_SHIELD_CHECK,
 };
-use crate::config::{CustomListener, Language};
+use crate::config::{CustomListener, Language, TunStack};
 use crate::theme::{FontWeightExt, Palette};
 
 pub(super) fn render_settings(
@@ -68,6 +68,7 @@ pub(super) fn render_settings(
                     palette,
                     cx.listener(|this, _, _, cx| this.toggle_tun(cx)),
                 ))
+                .child(tun_stack_setting_row(app, palette, cx))
                 .child(setting_row(
                     "setting-find-process",
                     tr("settings.find_process"),
@@ -411,6 +412,102 @@ fn language_option(
         })
         .child(label)
         .on_click(cx.listener(move |this, _, _, cx| this.set_language(language, cx)))
+        .into_any_element()
+}
+
+fn tun_stack_setting_row(
+    app: &PureClash,
+    palette: Palette,
+    cx: &mut Context<PureClash>,
+) -> AnyElement {
+    let available = app.tun_stack_operable();
+    let selected = app.config.tun_stack;
+    div()
+        .min_h(px(62.0))
+        .py_2()
+        .flex()
+        .items_center()
+        .gap_3()
+        .border_b_1()
+        .border_color(palette.border)
+        .opacity(if available { 1.0 } else { 0.5 })
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_medium()
+                        .text_color(palette.text)
+                        .child(tr("settings.tun_stack")),
+                )
+                .child(
+                    div()
+                        .mt_1()
+                        .text_xs()
+                        .text_color(palette.muted)
+                        .child(tr("settings.tun_stack_detail")),
+                ),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .p_1()
+                .rounded_sm()
+                .bg(palette.surface_alt)
+                .border_1()
+                .border_color(palette.border)
+                .children(
+                    TunStack::all()
+                        .into_iter()
+                        .map(|stack| tun_stack_option(stack, selected, available, palette, cx)),
+                ),
+        )
+        .into_any_element()
+}
+
+fn tun_stack_option(
+    stack: TunStack,
+    selected: TunStack,
+    available: bool,
+    palette: Palette,
+    cx: &mut Context<PureClash>,
+) -> AnyElement {
+    let active = stack == selected;
+    let (id, label) = match stack {
+        TunStack::Mips => ("tun-stack-mips", tr("settings.tun_stack_mips")),
+        TunStack::Mixed => ("tun-stack-mixed", tr("settings.tun_stack_mixed")),
+        TunStack::System => ("tun-stack-system", tr("settings.tun_stack_system")),
+        TunStack::Gvisor => ("tun-stack-gvisor", tr("settings.tun_stack_gvisor")),
+    };
+    div()
+        .id(id)
+        .h(px(28.0))
+        .px_2p5()
+        .rounded_sm()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_xs()
+        .font_medium()
+        .bg(if active {
+            palette.surface
+        } else {
+            palette.surface_alt
+        })
+        .text_color(if active {
+            palette.accent
+        } else {
+            palette.muted
+        })
+        .child(label)
+        .when(available, |option| {
+            option
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.set_tun_stack(stack, cx)))
+        })
         .into_any_element()
 }
 
