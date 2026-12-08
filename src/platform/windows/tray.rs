@@ -6,7 +6,7 @@ use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem},
 };
 
-use crate::platform::tray::TrayAction;
+use crate::platform::tray::{TrayAction, TrayRect};
 
 const TRAY_ID: &str = "pure-clash-main";
 const APP_ICON_RESOURCE_ID: u16 = 1;
@@ -36,10 +36,11 @@ impl SystemTray {
         menu.append_items(&[&open_item, &quit_item])
             .context("无法创建 Pure Clash 托盘右键菜单")?;
 
+        // Windows 由自绘悬浮卡片展示实时状态，不设置系统原生 tooltip，
+        // 避免系统灰色提示气泡叠加并遮挡悬浮卡片底部按钮。
         let icon = TrayIconBuilder::new()
             .with_id(TRAY_ID)
             .with_icon(icon)
-            .with_tooltip("Pure Clash")
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
             .build()
@@ -55,11 +56,10 @@ impl SystemTray {
         ))
     }
 
-    /// 更新 Windows 托盘悬浮提示；Shell 最多保留 127 个 UTF-16 字符。
-    pub(crate) fn set_tooltip(&self, tooltip: &str) -> Result<()> {
-        self.icon
-            .set_tooltip(Some(tooltip))
-            .context("无法更新 Pure Clash 托盘状态")
+    /// Windows 由自定义悬浮卡片替代系统原生 tooltip；保留同名接口与 Linux 平台对齐。
+    pub(crate) fn set_tooltip(&self, _tooltip: &str) -> Result<()> {
+        let _ = &self.icon;
+        Ok(())
     }
 
     /// 语言切换后同步更新右键菜单文案。
@@ -76,16 +76,30 @@ fn install_tray_icon_event_handler(action_sender: Sender<TrayAction>) {
             return;
         }
 
-        if matches!(
-            event,
+        let action = match event {
             TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 ..
-            }
-        ) {
-            // 通道无界且操作频率受人工点击限制，不会堆积。
-            let _ = action_sender.try_send(TrayAction::OpenMainWindow);
+            } => Some(TrayAction::OpenMainWindow),
+            // 右键按下时先收起悬浮卡片，避免与随后弹出的原生右键菜单重叠。
+            TrayIconEvent::Click {
+                button: MouseButton::Right,
+                button_state: MouseButtonState::Down,
+                ..
+            } => Some(TrayAction::DismissPopover),
+            TrayIconEvent::Enter { rect, .. } => Some(TrayAction::HoverEnter(TrayRect {
+                x: rect.position.x.round() as i32,
+                y: rect.position.y.round() as i32,
+                width: rect.size.width as i32,
+                height: rect.size.height as i32,
+            })),
+            TrayIconEvent::Leave { .. } => Some(TrayAction::HoverLeave),
+            _ => None,
+        };
+        if let Some(action) = action {
+            // 通道无界且事件受人工交互触发，不会堆积。
+            let _ = action_sender.try_send(action);
         }
     }));
 }

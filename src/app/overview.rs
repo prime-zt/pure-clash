@@ -266,7 +266,7 @@ fn outbound_summary_row(
 
 /// 当前出站摘要：全局模式看 GLOBAL 的选中节点，直连模式固定 DIRECT，
 /// 规则模式取订阅里第一个可手动选择的主策略组。
-fn current_outbound(app: &PureClash) -> (SharedString, SharedString) {
+pub(super) fn current_outbound(app: &PureClash) -> (SharedString, SharedString) {
     match app.mode {
         ProxyMode::Direct => (
             tr("overview.outbound_direct"),

@@ -7,11 +7,32 @@
 use gpui::{
     App, Context, Entity, Global, Subscription, WindowHandle, WindowId, prelude::*, px, size,
 };
+#[cfg(target_os = "windows")]
+use gpui::{WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions};
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 use crate::platform::{SystemTray, TrayAction, show_main_window};
+#[cfg(target_os = "windows")]
+use crate::platform::{
+    TrayRect, compute_tray_popover_placement, cursor_in_popover_or_tray, position_popup_window,
+};
 
 use super::PureClash;
+#[cfg(target_os = "windows")]
+use super::{
+    Page,
+    tray_popover::{POPOVER_HEIGHT, POPOVER_SHADOW_PADDING, POPOVER_WIDTH, TrayPopover},
+};
+
+/// Windows 托盘悬浮触发延迟，防止鼠标快速划过图标时频繁闪出弹窗。
+#[cfg(target_os = "windows")]
+const TRAY_HOVER_SHOW_DELAY: std::time::Duration = std::time::Duration::from_millis(180);
+/// 鼠标离开悬浮卡片与托盘图标后的宽限时长，留出跨缝隙移入卡片的操作缓冲。
+#[cfg(target_os = "windows")]
+const TRAY_HOVER_HIDE_GRACE: std::time::Duration = std::time::Duration::from_millis(320);
+/// 悬浮卡片打开期间的鼠标位置轮询间隔；弹窗关闭后立即停止，零后台开销。
+#[cfg(target_os = "windows")]
+const TRAY_HOVER_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(80);
 
 /// 存入 GPUI 全局状态的应用外壳句柄，保证零窗口期间外壳和业务实体仍然存活。
 struct AppShellGlobal(Entity<AppShell>);
@@ -22,6 +43,14 @@ impl Global for AppShellGlobal {}
 pub(crate) struct AppShell {
     runtime: Entity<PureClash>,
     main_window: Option<WindowHandle<PureClash>>,
+    #[cfg(target_os = "windows")]
+    tray_popover: Option<WindowHandle<TrayPopover>>,
+    #[cfg(target_os = "windows")]
+    tray_hover_active: bool,
+    #[cfg(target_os = "windows")]
+    tray_show_generation: u64,
+    #[cfg(target_os = "windows")]
+    tray_watch_generation: u64,
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     system_tray: Option<SystemTray>,
     /// 观察业务状态刷新托盘；必须持有订阅，否则离开构造函数后监听会失效。
@@ -39,12 +68,25 @@ impl AppShell {
             });
             let shell = cx.weak_entity();
             let window_closed_observer = cx.on_window_closed(move |cx, window_id| {
-                let _ = shell.update(cx, |this, _| this.on_window_closed(window_id));
+                // `remove_window()` 会同步触发关闭回调；延迟到当前 update 结束后再更新
+                // AppShell，避免在 AppShell 自身 update 中关闭弹窗时触发重入 panic。
+                let shell = shell.clone();
+                cx.defer(move |cx| {
+                    let _ = shell.update(cx, |this, _| this.on_window_closed(window_id));
+                });
             });
 
             Self {
                 runtime,
                 main_window: None,
+                #[cfg(target_os = "windows")]
+                tray_popover: None,
+                #[cfg(target_os = "windows")]
+                tray_hover_active: false,
+                #[cfg(target_os = "windows")]
+                tray_show_generation: 0,
+                #[cfg(target_os = "windows")]
+                tray_watch_generation: 0,
                 #[cfg(any(target_os = "windows", target_os = "linux"))]
                 system_tray: None,
                 _runtime_observer: runtime_observer,
@@ -84,6 +126,9 @@ impl AppShell {
 
     /// 已有窗口时恢复并激活；窗口已销毁时把同一个长期业务实体挂到新窗口。
     pub(crate) fn open_or_focus_main_window(&mut self, cx: &mut App) {
+        #[cfg(target_os = "windows")]
+        self.close_tray_popover(cx);
+
         if let Some(window_handle) = self.main_window
             && window_handle
                 .update(cx, |_, window, _| {
@@ -125,6 +170,15 @@ impl AppShell {
         }
     }
 
+    /// 托盘悬浮卡片快捷跳转至主窗口指定页面并收起悬浮窗。
+    #[cfg(target_os = "windows")]
+    pub(super) fn open_page_in_main_window(&mut self, page: Page, cx: &mut App) {
+        let _ = self
+            .runtime
+            .update(cx, |runtime, cx| runtime.navigate_to(page, cx));
+        self.open_or_focus_main_window(cx);
+    }
+
     /// 关闭事件只清除当前窗口句柄；业务实体、托盘和 GPUI 事件循环继续存活。
     fn on_window_closed(&mut self, window_id: WindowId) {
         if self
@@ -133,12 +187,145 @@ impl AppShell {
         {
             self.main_window = None;
         }
+        #[cfg(target_os = "windows")]
+        if self
+            .tray_popover
+            .is_some_and(|handle| handle.window_id() == window_id)
+        {
+            self.tray_popover = None;
+            self.tray_watch_generation = self.tray_watch_generation.wrapping_add(1);
+        }
     }
 
     /// 托盘“退出”的唯一真实退出路径：先恢复系统状态并回收内核，再结束 GPUI。
     fn request_quit(&mut self, cx: &mut App) {
+        #[cfg(target_os = "windows")]
+        self.close_tray_popover(cx);
         let _ = self.runtime.update(cx, |runtime, _| runtime.shutdown());
         cx.quit();
+    }
+
+    #[cfg(target_os = "windows")]
+    fn on_tray_hover_enter(&mut self, rect: TrayRect, cx: &mut Context<Self>) {
+        self.tray_hover_active = true;
+        if self.tray_popover.is_some() {
+            return;
+        }
+        self.tray_show_generation = self.tray_show_generation.wrapping_add(1);
+        let generation = self.tray_show_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TRAY_HOVER_SHOW_DELAY).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.tray_show_generation == generation
+                    && this.tray_hover_active
+                    && this.tray_popover.is_none()
+                {
+                    this.open_tray_popover(rect, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(target_os = "windows")]
+    fn on_tray_hover_leave(&mut self) {
+        self.tray_hover_active = false;
+        self.tray_show_generation = self.tray_show_generation.wrapping_add(1);
+    }
+
+    #[cfg(target_os = "windows")]
+    fn open_tray_popover(&mut self, rect: TrayRect, cx: &mut Context<Self>) {
+        let placement = compute_tray_popover_placement(
+            rect,
+            POPOVER_WIDTH,
+            POPOVER_HEIGHT,
+            POPOVER_SHADOW_PADDING,
+            &cx.displays(),
+        );
+        let runtime = self.runtime.clone();
+        let shell = cx.weak_entity();
+        let options = WindowOptions {
+            kind: WindowKind::PopUp,
+            focus: false,
+            show: true,
+            is_movable: false,
+            is_resizable: false,
+            is_minimizable: false,
+            titlebar: None,
+            // Windows 11 DWM 原生为 PopUp 绘制圆角边框与阴影；使用不透明填充可避免双层边框。
+            window_background: WindowBackgroundAppearance::Opaque,
+            display_id: placement.display_id,
+            window_bounds: Some(WindowBounds::Windowed(placement.logical_bounds)),
+            ..Default::default()
+        };
+        match cx.open_window(options, move |window, cx| {
+            position_popup_window(window, placement.physical_x, placement.physical_y);
+            cx.new(|cx| TrayPopover::new(runtime, shell, cx))
+        }) {
+            Ok(window_handle) => {
+                self.tray_popover = Some(window_handle);
+                self.start_tray_popover_watch(rect, cx);
+            }
+            Err(error) => log_warn!("tray", "无法创建托盘悬浮卡片：{error:#}"),
+        }
+    }
+
+    /// 悬浮卡片打开期间定时检查指针是否已离开图标与卡片区域；移开超过宽限期即销毁弹窗。
+    #[cfg(target_os = "windows")]
+    fn start_tray_popover_watch(&mut self, rect: TrayRect, cx: &mut Context<Self>) {
+        self.tray_watch_generation = self.tray_watch_generation.wrapping_add(1);
+        let generation = self.tray_watch_generation;
+        cx.spawn(async move |this, cx| {
+            let mut outside_since: Option<std::time::Instant> = None;
+            loop {
+                cx.background_executor()
+                    .timer(TRAY_HOVER_POLL_INTERVAL)
+                    .await;
+                let keep_watching = this
+                    .update(cx, |this, cx| {
+                        if this.tray_watch_generation != generation {
+                            return false;
+                        }
+                        let Some(handle) = this.tray_popover else {
+                            return false;
+                        };
+                        let inside = handle
+                            .update(cx, |_, window, _| cursor_in_popover_or_tray(window, rect))
+                            .unwrap_or(false);
+                        if inside {
+                            outside_since = None;
+                            true
+                        } else {
+                            let since = *outside_since.get_or_insert_with(std::time::Instant::now);
+                            if since.elapsed() >= TRAY_HOVER_HIDE_GRACE {
+                                this.close_tray_popover(cx);
+                                false
+                            } else {
+                                true
+                            }
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep_watching {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// 销毁当前托盘悬浮卡片并终止待执行定时任务，保持后台低内存占用。
+    #[cfg(target_os = "windows")]
+    pub(super) fn close_tray_popover(&mut self, cx: &mut App) {
+        self.tray_hover_active = false;
+        self.tray_show_generation = self.tray_show_generation.wrapping_add(1);
+        self.tray_watch_generation = self.tray_watch_generation.wrapping_add(1);
+        if let Some(handle) = self.tray_popover.take() {
+            // 延迟销毁窗口，避免 `remove_window()` 同步触发 `on_window_closed` 重入 AppShell。
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            });
+        }
     }
 
     #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -164,6 +351,12 @@ impl AppShell {
                         log_info!("tray", "托盘请求退出应用");
                         this.request_quit(cx)
                     }
+                    #[cfg(target_os = "windows")]
+                    TrayAction::HoverEnter(rect) => this.on_tray_hover_enter(rect, cx),
+                    #[cfg(target_os = "windows")]
+                    TrayAction::HoverLeave => this.on_tray_hover_leave(),
+                    #[cfg(target_os = "windows")]
+                    TrayAction::DismissPopover => this.close_tray_popover(cx),
                 });
                 if result.is_err() || action == TrayAction::Quit {
                     break;

@@ -65,6 +65,8 @@ mod proxies;
 mod settings;
 mod shell;
 mod sidebar;
+#[cfg(target_os = "windows")]
+mod tray_popover;
 
 pub(crate) use shell::AppShell;
 
@@ -219,6 +221,16 @@ pub(super) struct TrayTexts {
 const CONNECTIONS_RENDER_LIMIT: usize = 200;
 /// 实时连接与流量的轮询间隔；与内核 dashboard 的默认推送节奏一致。
 const CONNECTIONS_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+/// 托盘悬浮卡片速率趋势图保留的最近采样点数（每秒 1 点，即最近 60 秒）。
+const TRAFFIC_HISTORY_CAPACITY: usize = 60;
+
+/// 单秒实时速率采样点，供托盘悬浮窗绘制实时速率趋势图。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct TrafficSample {
+    pub(super) down: u64,
+    pub(super) up: u64,
+}
 /// Provider 可在 controller 就绪后才完成加载，也可独立于客户端订阅更新。
 const PROXIES_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 /// 订阅自动更新调度器的检查间隔；到期判断是墙钟比较，跳频只影响响应速度。
@@ -276,6 +288,9 @@ pub(crate) struct PureClash {
     /// 实时上传/下载速度与会话累计字节数；由相邻连接快照差分得出。
     traffic_down_speed: u64,
     traffic_up_speed: u64,
+    /// 最近 60 秒实时速率环形缓冲，主窗口关闭时也在后台持续更新。
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    traffic_history: std::collections::VecDeque<TrafficSample>,
     download_total: u64,
     upload_total: u64,
     /// 延迟测试进行中的节点名集合；测速按钮据此显示忙态。
@@ -488,6 +503,7 @@ impl PureClash {
             connections: Vec::new(),
             traffic_down_speed: 0,
             traffic_up_speed: 0,
+            traffic_history: std::collections::VecDeque::with_capacity(TRAFFIC_HISTORY_CAPACITY),
             download_total: 0,
             upload_total: 0,
             delay_testing: std::collections::HashSet::new(),
@@ -1454,15 +1470,25 @@ impl PureClash {
     fn apply_connections(&mut self, snapshot: ConnectionsSnapshot) {
         self.traffic_down_speed = snapshot.download_total.saturating_sub(self.download_total);
         self.traffic_up_speed = snapshot.upload_total.saturating_sub(self.upload_total);
+        self.push_traffic_sample(self.traffic_down_speed, self.traffic_up_speed);
         self.download_total = snapshot.download_total;
         self.upload_total = snapshot.upload_total;
         self.connections = snapshot.connections;
+    }
+
+    /// 记录当前秒速率采样，超出上限时淘汰最早样本。
+    fn push_traffic_sample(&mut self, down: u64, up: u64) {
+        if self.traffic_history.len() >= TRAFFIC_HISTORY_CAPACITY {
+            self.traffic_history.pop_front();
+        }
+        self.traffic_history.push_back(TrafficSample { down, up });
     }
 
     /// controller 不可达时清空实时数据；下次成功快照会重新建立基准。
     fn clear_live_traffic(&mut self) {
         self.traffic_down_speed = 0;
         self.traffic_up_speed = 0;
+        self.push_traffic_sample(0, 0);
         self.connections.clear();
     }
 
@@ -1698,6 +1724,7 @@ impl PureClash {
         self.connections.clear();
         self.traffic_down_speed = 0;
         self.traffic_up_speed = 0;
+        self.traffic_history.clear();
         self.download_total = 0;
         self.upload_total = 0;
         self.delay_testing.clear();
@@ -2362,6 +2389,15 @@ impl PureClash {
         }
         self.baseline = Some(desired);
         Ok(())
+    }
+
+    /// 供应用外壳/托盘悬浮窗切换主窗口目标页面。
+    #[cfg(target_os = "windows")]
+    fn navigate_to(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.page != page {
+            self.page = page;
+            cx.notify();
+        }
     }
 
     /// 先热切换内核，成功后记住选择；失败不覆盖上次保存的模式。

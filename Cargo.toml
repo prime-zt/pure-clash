@@ -99,6 +99,7 @@ tray-icon = { version = "0.24.2", default-features = false }
 # 注册表与 WinINet 用于读写当前用户的系统代理设置。
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Networking_WinInet",
     "Win32_Security",
     "Win32_Storage_FileSystem",

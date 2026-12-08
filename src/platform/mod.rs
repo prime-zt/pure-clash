@@ -61,13 +61,18 @@ pub(crate) fn set_autostart(_enabled: bool) -> anyhow::Result<()> {
     anyhow::bail!("macOS 暂未实现登录自启")
 }
 
+#[cfg(target_os = "windows")]
+pub(crate) use tray::TrayRect;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) use tray::{SystemTray, TrayAction};
 
 #[cfg(target_os = "linux")]
 pub(crate) use linux::{apply_ui_font, configure_fonts, show_main_window};
 #[cfg(target_os = "windows")]
-pub(crate) use windows::show_main_window;
+pub(crate) use windows::{
+    compute_tray_popover_placement, cursor_in_popover_or_tray, position_popup_window,
+    show_main_window,
+};
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn configure_fonts(_cx: &mut gpui::App) {}
