@@ -345,12 +345,14 @@ pub(crate) struct PureClash {
     startup_update_checked: bool,
     /// 关于页检查更新是否进行中。
     update_checking: bool,
-    /// 检查发现新版本时置位；界面用它强调更新提示。
+    /// 检查发现新版本时置位；手动重查失败时保留已知更新标志。
     update_available: bool,
-    /// 当前提示是否为下载链接；手动重查失败时保留 new 标志，但错误文字不可点击。
-    update_status_is_release: bool,
-    /// 关于页检查更新的结果文案；静默检查失败时也保持 None。
-    update_status: Option<SharedString>,
+    /// 关于页检查更新的结果状态；静默检查失败时保持 None。
+    update_status: Option<crate::app::about::UpdateStatus>,
+    /// 当前版本之后的全部正式 release 说明，按版本号从新到旧排列。
+    update_releases: Vec<crate::app::about::ReleaseInfo>,
+    /// 关于页中已展开的新版本 tag 集合；拉取成功后默认只展开最新版本。
+    expanded_update_releases: std::collections::HashSet<String>,
     /// 自定义监听添加表单的输入状态。
     listener_form_name: Entity<TextInput>,
     listener_form_port: Entity<TextInput>,
@@ -536,8 +538,9 @@ impl PureClash {
             startup_update_checked: false,
             update_checking: false,
             update_available: false,
-            update_status_is_release: false,
             update_status: None,
+            update_releases: Vec::new(),
+            expanded_update_releases: std::collections::HashSet::new(),
             listener_form_name,
             listener_form_port,
             listener_form_type: "http".to_owned(),
@@ -636,67 +639,83 @@ impl PureClash {
         self.check_for_updates(true, cx);
     }
 
-    /// 关于页检查更新：查询仓库最新发布版本并与当前版本比较。
+    /// 关于页检查更新：查询仓库正式发布列表，与当前版本比对并拉取所有新版本说明。
     ///
-    /// 首次打开窗口静默检查，也可通过按钮手动重查；不做自动安装，
-    /// 发现新版本时在侧栏和关于页提示，并引导用户前往仓库。
+    /// 首次打开窗口静默检查，也可通过按钮手动重查；发现新版本时在侧栏显示 NEW 标志，
+    /// 并在关于页逐个展示当前版本之后的全部新版本 release 文档。
     fn check_for_updates(&mut self, silent: bool, cx: &mut Context<Self>) {
         if self.update_checking {
             return;
         }
         self.update_checking = true;
-        // 重查期间保留已知更新，网络失败不能让侧栏标志消失。
+        // 系统代理已开启且未走 TUN 时优先通过本机代理查询 GitHub，失败后直连兜底。
+        let proxy = (self.system_proxy && self.mihomo_running() && !self.tun_running())
+            .then(|| {
+                self.baseline
+                    .as_ref()
+                    .map(|baseline| format!("http://127.0.0.1:{}", baseline.mixed_port))
+            })
+            .flatten();
+        let current_version = crate::app::about::effective_current_version().into_owned();
+        // 重查期间保留已知更新和已拉取的版本说明，网络失败不能让侧栏标志消失。
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { crate::app::about::latest_release_version() })
+                .spawn(async move {
+                    crate::app::about::check_updates(&current_version, proxy.as_deref())
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.update_checking = false;
-                if let Ok(latest) = &result {
-                    this.update_available = latest.as_ref().is_some_and(|latest| {
-                        crate::app::about::is_newer_version(latest, Self::CURRENT_VERSION)
-                    });
-                }
-                if !(silent && result.is_err()) {
-                    this.update_status_is_release = result.is_ok() && this.update_available;
-                }
-                this.update_status = Some(match result {
-                    Ok(Some(latest)) => {
-                        if this.update_available {
+                match result {
+                    Ok(outcome) => {
+                        let count = outcome.newer_releases.len();
+                        this.update_available = count > 0;
+                        this.update_releases = outcome.newer_releases;
+                        // 每次成功拉取新版本列表后默认只展开最新版本，其余版本保持折叠。
+                        this.expanded_update_releases.clear();
+                        if let Some(latest_release) = this.update_releases.first() {
+                            this.expanded_update_releases
+                                .insert(latest_release.tag.clone());
+                        }
+                        this.update_status = Some(if count > 0 {
+                            let latest = this.update_releases[0].version.clone();
                             log_info!(
                                 "update",
-                                "发现新版本 {latest}（当前 v{}）",
-                                Self::CURRENT_VERSION
+                                "发现新版本 v{latest}（共 {count} 个更新版本，当前 v{}）",
+                                crate::app::about::effective_current_version()
                             );
-                            SharedString::from(
-                                t!("about.new_version", version = latest).into_owned(),
-                            )
+                            crate::app::about::UpdateStatus::Available { latest, count }
+                        } else if outcome.latest_version.is_some() {
+                            crate::app::about::UpdateStatus::UpToDate
                         } else {
-                            tr("about.up_to_date")
-                        }
+                            crate::app::about::UpdateStatus::NoRelease
+                        });
                     }
-                    Ok(None) => tr("about.no_release"),
                     Err(_) if silent => {
                         cx.notify();
                         return;
                     }
                     Err(error) => {
                         log_warn!("update", "检查应用更新失败：{error:#}");
-                        SharedString::from(
-                            t!(
-                                "about.check_failed",
-                                error = concise_error(&format!("{error:#}"), 160)
-                            )
-                            .into_owned(),
-                        )
+                        this.update_status = Some(crate::app::about::UpdateStatus::Failed(
+                            concise_error(&format!("{error:#}"), 160),
+                        ));
                     }
-                });
+                }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// 切换关于页中指定新版本 release 说明的展开/折叠状态。
+    pub(super) fn toggle_update_release_expanded(&mut self, tag: String, cx: &mut Context<Self>) {
+        if !self.expanded_update_releases.remove(&tag) {
+            self.expanded_update_releases.insert(tag);
+        }
+        cx.notify();
     }
 
     /// 设置页显式更新三份 Geo 数据；下载与哈希计算全部放到后台线程。
