@@ -29,8 +29,17 @@ pub(crate) use macos_guard::KernelProcessGuard;
 pub(crate) fn terminate_unix(child: &mut std::process::Child) -> Result<()> {
     use std::time::{Duration, Instant};
 
+    if child
+        .try_wait()
+        .context("无法读取 Mihomo 退出状态")?
+        .is_some()
+    {
+        return Ok(());
+    }
+
     if let Err(error) = send_sigterm(child.id()) {
-        if error.kind() != std::io::ErrorKind::NotFound {
+        // Rust 标准库在 Unix 上将 ESRCH 映射为 Uncategorized，不能依赖 ErrorKind::NotFound。
+        if error.raw_os_error() != Some(libc::ESRCH) {
             return Err(error).context("无法向 Mihomo 进程发送终止信号");
         }
         // 信号目标已不存在：进程在检查后恰好自行退出，交由调用方 wait 回收。
@@ -94,6 +103,10 @@ mod macos_guard {
         }
 
         pub(crate) fn attach(&mut self, _child: &Child) -> Result<()> {
+            Ok(())
+        }
+
+        pub(crate) fn attach_handle(&mut self, _process_handle: isize) -> Result<()> {
             Ok(())
         }
 

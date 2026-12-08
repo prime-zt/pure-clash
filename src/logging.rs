@@ -29,7 +29,15 @@ const APP_LOG_MAX_BYTES: u64 = 1024 * 1024;
 const KERNEL_LOG_MAX_BYTES: u64 = 3 * 1024 * 1024;
 
 /// 需要掩码的敏感键；大小写不敏感匹配，值为下一个空白或引号前的连续串。
-const SENSITIVE_KEYS: [&str; 4] = ["secret=", "token=", "password=", "authorization:"];
+const SENSITIVE_KEYS: [&str; 7] = [
+    "secret=",
+    "secret:",
+    "token=",
+    "token:",
+    "password=",
+    "password:",
+    "authorization:",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Level {
@@ -342,59 +350,81 @@ fn url_redaction(rest: &str) -> Option<(usize, &'static str, usize)> {
     Some((authority_end, "…", token_end))
 }
 
-/// URL authority（含 userinfo、host、port）中的合法字符。
+/// URL authority（含 userinfo、host、port）中的合法字符；含 userinfo 常见密码符号。
 fn is_authority_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '@' | '[' | ']' | '-' | '_' | '%' | '~')
+    c.is_ascii_alphanumeric()
+        || matches!(
+            c,
+            '.' | ':' | '@' | '[' | ']' | '-' | '_' | '%' | '~' | '+' | '=' | '!' | '$' | '&' | '*'
+        )
 }
 
-/// 敏感键值脱敏：`secret=`、`token=`、`password=`、`authorization:` 后的值
-/// 掩码到下一个空白；引号值掩码到闭合引号（含引号）。
+/// 敏感键值脱敏：`secret=`/`secret:`、`token=`/`token:`、`password=`/`password:`、
+/// `authorization:` 后的值掩码到下一个空白或闭合引号（支持单/双引号与转义双引号）。
 fn key_redaction(rest: &str) -> Option<(usize, &'static str, usize)> {
     let mut best: Option<(usize, &'static str, usize)> = None;
     for key in SENSITIVE_KEYS {
-        let Some(start) = find_ignore_ascii_case(rest, key) else {
-            continue;
-        };
-        // 键后的空白（如 "Authorization: Bearer x"）不属于值。
-        let after_key = start + key.len();
-        let Some(value_start) = rest[after_key..]
-            .char_indices()
-            .find(|(_, c)| !c.is_whitespace())
-            .map(|(index, _)| after_key + index)
-        else {
-            continue;
-        };
-        let mut value_end = if rest[value_start..].starts_with('"') {
-            rest[value_start + 1..]
-                .find('"')
-                .map(|index| value_start + 1 + index + 1)
-                .unwrap_or(rest.len())
-        } else {
-            rest[value_start..]
-                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\''))
-                .map(|index| value_start + index)
-                .unwrap_or(rest.len())
-        };
-        if key == "authorization:" && !rest[value_start..].starts_with('"') {
-            // Authorization 常见格式为 `Bearer <token>` 或 `Basic <credentials>`；
-            // 只掩码认证方案会把真正凭据原样留下，因此连同第二个字段一起处理。
-            if let Some(credential_start) = rest[value_end..]
+        let mut search_from = 0;
+        while let Some(rel_start) = find_ignore_ascii_case(&rest[search_from..], key) {
+            let start = search_from + rel_start;
+            let after_key = start + key.len();
+            search_from = after_key;
+            // 键后的空白（如 "Authorization: Bearer x"）不属于值。
+            let Some(value_start) = rest[after_key..]
                 .char_indices()
                 .find(|(_, c)| !c.is_whitespace())
-                .map(|(index, _)| value_end + index)
-            {
-                value_end = rest[credential_start..]
-                    .find(char::is_whitespace)
-                    .map(|index| credential_start + index)
+                .map(|(index, _)| after_key + index)
+            else {
+                break;
+            };
+            let tail = &rest[value_start..];
+            let (quoted, mut value_end) = if tail.starts_with(r#"\""#) {
+                let end = tail[2..]
+                    .find(r#"\""#)
+                    .map(|index| value_start + 2 + index + 2)
                     .unwrap_or(rest.len());
+                (true, end)
+            } else if tail.starts_with('"') {
+                let end = tail[1..]
+                    .find('"')
+                    .map(|index| value_start + 1 + index + 1)
+                    .unwrap_or(rest.len());
+                (true, end)
+            } else if tail.starts_with('\'') {
+                let end = tail[1..]
+                    .find('\'')
+                    .map(|index| value_start + 1 + index + 1)
+                    .unwrap_or(rest.len());
+                (true, end)
+            } else {
+                let end = tail
+                    .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\''))
+                    .map(|index| value_start + index)
+                    .unwrap_or(rest.len());
+                (false, end)
+            };
+            if key == "authorization:" && !quoted {
+                // Authorization 常见格式为 `Bearer <token>` 或 `Basic <credentials>`；
+                // 只掩码认证方案会把真正凭据原样留下，因此连同第二个字段一起处理。
+                if let Some(credential_start) = rest[value_end..]
+                    .char_indices()
+                    .find(|(_, c)| !c.is_whitespace())
+                    .map(|(index, _)| value_end + index)
+                {
+                    value_end = rest[credential_start..]
+                        .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\''))
+                        .map(|index| credential_start + index)
+                        .unwrap_or(rest.len());
+                }
             }
-        }
-        if value_end == value_start {
-            // 空值没有可掩码内容。
-            continue;
-        }
-        if best.is_none_or(|(existing, _, _)| start < existing) {
-            best = Some((value_start, "***", value_end));
+            if value_end == value_start {
+                // 空值没有可掩码内容；继续向后找同行中下一次出现的同一键。
+                continue;
+            }
+            if best.is_none_or(|(existing, _, _)| start < existing) {
+                best = Some((value_start, "***", value_end));
+            }
+            break;
         }
     }
     best
@@ -479,6 +509,23 @@ mod tests {
         assert_eq!(
             redact("响应包含 token=\"quoted-value\" 字段"),
             "响应包含 token=*** 字段"
+        );
+        assert_eq!(
+            redact("secret: my-yaml-secret password: 'my pass'"),
+            "secret: *** password: ***"
+        );
+        assert_eq!(
+            redact("token='' token=real-secret-value"),
+            "token=*** token=***"
+        );
+        assert_eq!(redact("token= token=real-secret-value"), "token= ***");
+        assert_eq!(
+            redact(r#"msg="token=\"escaped-secret\"" ok"#),
+            r#"msg="token=***" ok"#
+        );
+        assert_eq!(
+            redact("源 https://user:p+ss=1&x@sub.example.com/sub?k=1 失败"),
+            "源 https://*** 失败"
         );
     }
 

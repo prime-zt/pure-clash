@@ -184,12 +184,15 @@ pub(crate) fn restore_system_proxy(snapshot: &SystemProxySnapshot) -> Result<()>
         .ok_or_else(|| anyhow!("系统代理状态文件缺少 Linux 快照"))?;
 
     if linux.backend == "kde" {
-        let tool = detect_kde_tool().unwrap_or(KdeTool::Kde5);
+        validate_kde_snapshot(linux)?;
+        let tool = detect_kde_tool().ok_or_else(|| {
+            anyhow!("无法恢复 KDE 系统代理：未找到 kwriteconfig6 或 kwriteconfig5")
+        })?;
         for setting in &linux.settings {
             if setting.value.is_empty() {
-                let _ = kde_delete_config(tool, &setting.schema, &setting.key);
+                kde_delete_config(tool, &setting.schema, &setting.key)?;
             } else {
-                let _ = kde_write_config(tool, &setting.schema, &setting.key, &setting.value);
+                kde_write_config(tool, &setting.schema, &setting.key, &setting.value)?;
             }
         }
         kde_notify_kio_reload();
@@ -247,11 +250,16 @@ fn detect_kde_tool() -> Option<KdeTool> {
 }
 
 fn which_bin(bin: &str) -> bool {
-    Command::new("which")
-        .arg(bin)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    use std::os::unix::fs::PermissionsExt;
+
+    // 直接扫描 PATH 并检查可执行位，避免依赖部分精简发行版未预装的外部 `which` 命令。
+    let Some(paths) = env::var_os("PATH") else {
+        return false;
+    };
+    env::split_paths(&paths).any(|dir| {
+        std::fs::metadata(dir.join(bin))
+            .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
+    })
 }
 
 fn kde_read_config(tool: KdeTool, group: &str, key: &str) -> Result<String> {
@@ -288,7 +296,7 @@ fn kde_write_config(tool: KdeTool, group: &str, key: &str, value: &str) -> Resul
 }
 
 fn kde_delete_config(tool: KdeTool, group: &str, key: &str) -> Result<()> {
-    let _ = Command::new(tool.write_cmd())
+    let output = Command::new(tool.write_cmd())
         .args([
             "--file",
             "kioslaverc",
@@ -298,7 +306,14 @@ fn kde_delete_config(tool: KdeTool, group: &str, key: &str) -> Result<()> {
             key,
             "--delete",
         ])
-        .output();
+        .output()
+        .with_context(|| format!("无法执行 {} 删除 kioslaverc 配置", tool.write_cmd()))?;
+    if !output.status.success() {
+        bail!(
+            "删除 KDE 代理配置失败：{}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
     Ok(())
 }
 
@@ -403,6 +418,21 @@ fn parse_proxy_server(server: &str) -> Result<(String, u16)> {
 
 fn gvariant_string(value: &str) -> String {
     format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+fn validate_kde_snapshot(snapshot: &LinuxSystemProxySnapshot) -> Result<()> {
+    if snapshot.settings.is_empty() {
+        bail!("Linux KDE 系统代理快照为空");
+    }
+    for setting in &snapshot.settings {
+        if setting.schema != KDE_PROXY_GROUP
+            || !KDE_PROXY_KEYS.contains(&setting.key.as_str())
+            || setting.value.contains(['\n', '\r'])
+        {
+            bail!("Linux KDE 系统代理快照包含无效设置");
+        }
+    }
+    Ok(())
 }
 
 fn validate_snapshot_setting(prefix: &str, setting: &LinuxProxySetting) -> Result<()> {

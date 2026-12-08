@@ -231,7 +231,8 @@ fn spawn_kernel_log_pumps(child: &mut Child, paths: &AppPaths) -> Vec<JoinHandle
     pumps
 }
 
-/// 单条管道的泵线程；内核退出后读到 EOF 自然结束。
+/// 单条管道的泵线程；按字节逐行读取并有损解码，避免非 UTF-8 字节提前关闭管道
+/// 导致 Linux 内核写日志触发 SIGPIPE 退出。
 fn spawn_kernel_log_pump<R: std::io::Read + Send + 'static>(
     stream: R,
     writer: Option<Arc<KernelLogWriter>>,
@@ -241,12 +242,16 @@ fn spawn_kernel_log_pump<R: std::io::Read + Send + 'static>(
     thread::Builder::new()
         .name("pure-clash-kernel-log".to_owned())
         .spawn(move || {
-            let reader = BufReader::new(stream);
-            for line in reader.lines() {
-                match line {
-                    Ok(line) => {
+            let mut reader = BufReader::new(stream);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                match reader.read_until(b'\n', &mut line) {
+                    Ok(0) => break,
+                    Ok(_) => {
                         if let Some(writer) = writer.as_ref() {
-                            writer.write_line(&line);
+                            let decoded = String::from_utf8_lossy(&line);
+                            writer.write_line(decoded.trim_end_matches(['\r', '\n']));
                         }
                     }
                     Err(_) => break,

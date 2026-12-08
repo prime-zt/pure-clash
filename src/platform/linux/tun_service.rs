@@ -479,8 +479,13 @@ fn install_service(parent_pid: u32, source_kernel: &Path) -> Result<()> {
             .context("安装内核路径缺少父目录")?,
         0o755,
     )?;
-    atomic_install(&source_service, Path::new(SERVICE_BINARY), 0o755)?;
-    atomic_install(&source_kernel, &installed_kernel, 0o755)?;
+    atomic_install(&source_service, Path::new(SERVICE_BINARY), 0o755, None)?;
+    atomic_install(
+        &source_kernel,
+        &installed_kernel,
+        0o755,
+        Some(env!("PURE_CLASH_DEFAULT_MIHOMO_SHA256")),
+    )?;
 
     atomic_write_root(
         Path::new(SERVICE_UNIT),
@@ -636,7 +641,12 @@ fn handle_connection(
                     *core = Some(running);
                     bail!("Linux TUN 服务中的内核 PID 不匹配");
                 }
-                running.stop()?;
+                if let Err(error) = running.stop() {
+                    if running.is_running() {
+                        *core = Some(running);
+                    }
+                    return Err(error);
+                }
             }
             Ok(ServiceResponse::success(None, false))
         }
@@ -889,7 +899,35 @@ fn validate_runtime_yaml(yaml: &str) -> Result<()> {
     if !controller.ip().is_loopback() {
         bail!("Linux TUN 服务只允许回环 controller");
     }
-    for unsupported in ["external-controller-unix", "external-controller-pipe"] {
+    let secret = mapping
+        .get(Value::from("secret"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if secret.is_empty() {
+        bail!("Linux TUN 配置缺少非空 controller secret");
+    }
+    for unsupported in [
+        "<<",
+        "external-ui",
+        "external-ui-name",
+        "external-ui-url",
+        "external-controller-unix",
+        "external-controller-pipe",
+        "external-controller-tls",
+        "external-controller-cors",
+        "external-doh-server",
+        "tunnels",
+        "tuic-server",
+        "ss-config",
+        "vmess-config",
+        "tls",
+        "ntp",
+        "geox-url",
+        "geo-auto-update",
+        "geo-update-interval",
+        "iptables",
+    ] {
         if mapping.contains_key(Value::from(unsupported)) {
             bail!("Linux TUN 配置不得声明 {unsupported}");
         }
@@ -909,7 +947,8 @@ fn stage_asset(
     }
     let mut input = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        // O_NONBLOCK 防止路径在校验后被替换为 FIFO 时阻塞整个 root 服务循环。
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
         .open(&canonical)?;
     let metadata = input.metadata()?;
     if !metadata.is_file() || metadata.uid() != authorized_uid || metadata.mode() & 0o022 != 0 {
@@ -1146,15 +1185,11 @@ fn validate_kernel_path(path: &Path) -> Result<()> {
         .and_then(Path::parent)
         .and_then(Path::file_name)
         .and_then(OsStr::to_str);
-    let valid_version = !version_dir.is_empty()
-        && version_dir
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'));
     if path.file_name().and_then(OsStr::to_str) != Some(kernel_binary_name())
         || kernel_dir != Some("kernel")
-        || !valid_version
+        || version_dir != env!("PURE_CLASH_DEFAULT_MIHOMO_VERSION")
     {
-        bail!("Linux TUN 服务只允许安装 Pure Clash 随包 Mihomo 内核");
+        bail!("Linux TUN 服务只允许安装 Pure Clash 当前随包 Mihomo 内核");
     }
     Ok(())
 }
@@ -1231,13 +1266,51 @@ fn sync_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn atomic_install(source: &Path, destination: &Path, mode: u32) -> Result<()> {
+fn atomic_install(
+    source: &Path,
+    destination: &Path,
+    mode: u32,
+    expected_sha256: Option<&str>,
+) -> Result<()> {
     let temporary = destination.with_extension(format!("tmp-{}", std::process::id()));
     let _ = fs::remove_file(&temporary);
-    fs::copy(source, &temporary)?;
-    fs::set_permissions(&temporary, fs::Permissions::from_mode(mode))?;
-    validate_root_file(&temporary, mode & 0o111 != 0)?;
-    fs::rename(temporary, destination)?;
+    let result: Result<()> = (|| {
+        fs::copy(source, &temporary)?;
+        fs::set_permissions(&temporary, fs::Permissions::from_mode(mode))?;
+        validate_root_file(&temporary, mode & 0o111 != 0)?;
+        // 对已复制到 root 隔离路径的副本校验 SHA-256，闭合源路径 TOCTOU 与任意二进制替换风险。
+        if let Some(expected_sha256) = expected_sha256 {
+            verify_file_sha256(&temporary, expected_sha256)?;
+        }
+        fs::rename(&temporary, destination)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn verify_file_sha256(path: &Path, expected_sha256: &str) -> Result<()> {
+    use sha2::{Digest, Sha256};
+
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let actual = format!("{:x}", hasher.finalize());
+    if !actual.eq_ignore_ascii_case(expected_sha256) {
+        bail!(
+            "Linux TUN 服务安装校验失败：内核哈希不匹配（{}）",
+            path.display()
+        );
+    }
     Ok(())
 }
 
@@ -1468,10 +1541,16 @@ mod tests {
 
     #[test]
     fn runtime_yaml_requires_tun_and_loopback_control() {
-        let valid = "allow-lan: false\nbind-address: 127.0.0.1\nexternal-controller: 127.0.0.1:9097\ntun:\n  enable: true\n";
+        let valid = "allow-lan: false\nbind-address: 127.0.0.1\nexternal-controller: 127.0.0.1:9097\nsecret: test-secret\ntun:\n  enable: true\n";
         assert!(validate_runtime_yaml(valid).is_ok());
         assert!(validate_runtime_yaml(&valid.replace("enable: true", "enable: false")).is_err());
         assert!(validate_runtime_yaml(&valid.replace("127.0.0.1:9097", "0.0.0.0:9097")).is_err());
+        assert!(validate_runtime_yaml(&valid.replace("secret: test-secret\n", "")).is_err());
+        assert!(validate_runtime_yaml(&format!("{valid}tunnels: []\n")).is_err());
+        assert!(
+            validate_runtime_yaml(&format!("{valid}external-controller-tls: 0.0.0.0:9443\n"))
+                .is_err()
+        );
     }
 
     #[test]

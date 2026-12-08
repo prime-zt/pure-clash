@@ -118,12 +118,26 @@ pub(crate) struct CustomListener {
     pub(crate) listener_type: String,
     /// 监听端口（1024~65535）。
     pub(crate) port: u16,
+    /// 是否允许局域网接入；false 绑定 `127.0.0.1`（默认，兼容旧配置），true 绑定 `0.0.0.0`。
+    #[serde(default)]
+    pub(crate) allow_lan: bool,
     /// 规则路由模式：如 `rule`、`global`、`direct`；None 则使用全局模式。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) rule: Option<String>,
     /// 指定出口代理或策略组（如 `DIRECT`、`GLOBAL`）；可选。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) proxy: Option<String>,
+}
+
+impl CustomListener {
+    /// 返回写入 Mihomo `listeners[].listen` 的显式绑定地址；Mihomo 省略此字段会默认 `0.0.0.0`。
+    pub(crate) fn listen_addr(&self) -> &'static str {
+        if self.allow_lan {
+            "0.0.0.0"
+        } else {
+            "127.0.0.1"
+        }
+    }
 }
 
 /// 订阅/导入配置的元数据；YAML 内容按 id 存放在 config/profiles/ 目录。

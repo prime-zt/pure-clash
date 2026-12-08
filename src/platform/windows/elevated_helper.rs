@@ -1,16 +1,27 @@
 //! UAC 提权助手：只启动当前安装的内核，并从第一行开始捕获 stdout/stderr。
-//! 独立 Job Object 保证助手被主进程回收或崩溃时，内核不会变成孤儿进程。
+//! 独立 Job Object 保证助手被回收或崩溃时内核不变成孤儿进程；同时监听父进程
+//! 退出与受控停止事件，确保标准 UAC 拆分令牌下主进程也能干净停机与异常回收。
 
 use std::{
     io::{BufRead, BufReader, Read},
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     process::{Command, Stdio},
+    ptr,
     sync::Arc,
     thread,
 };
 
 use anyhow::{Context, Result, bail};
-use windows_sys::Win32::System::Registry::{
-    HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
+use windows_sys::Win32::{
+    Foundation::{HANDLE, WAIT_OBJECT_0},
+    Storage::FileSystem::SYNCHRONIZE,
+    System::{
+        Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW},
+        Threading::{
+            CreateEventW, INFINITE, OpenEventW, OpenProcess, PROCESS_SYNCHRONIZE, SetEvent,
+            TerminateProcess, WaitForMultipleObjects,
+        },
+    },
 };
 
 use crate::{
@@ -20,9 +31,10 @@ use crate::{
 };
 
 pub(super) const HELPER_ARG: &str = "--run-elevated-kernel";
+pub(super) const STOP_EVENT_PREFIX: &str = "Local\\PureClash.ElevatedStop.";
 
-/// 内部 CLI：唯一参数是安全的内核版本目录名；路径均从当前 EXE 推导，
-/// 不接受任意命令、日志路径或配置路径。返回 None 表示普通启动，否则为退出码。
+/// 内部 CLI：只接受安全的内核版本目录名，以及可选的 `<parent_pid> <stop_event>` 守护参数；
+/// 路径均从当前 EXE 推导，不接受任意命令、日志路径或配置路径。返回 None 表示普通启动。
 pub(crate) fn run_if_requested() -> Option<i32> {
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() != Some(std::ffi::OsStr::new(HELPER_ARG)) {
@@ -37,9 +49,26 @@ pub(crate) fn run_if_requested() -> Option<i32> {
     let result = (|| {
         let version = args.next().context("提权助手缺少内核版本")?;
         let version = version.to_str().context("内核版本不是有效文本")?;
-        if args.next().is_some() {
-            bail!("提权助手参数数量无效");
-        }
+        let signals = match (args.next(), args.next()) {
+            (None, None) => None,
+            (Some(pid_arg), Some(event_arg)) => {
+                if args.next().is_some() {
+                    bail!("提权助手参数数量无效");
+                }
+                let parent_pid: u32 = pid_arg
+                    .to_str()
+                    .and_then(|value| value.parse().ok())
+                    .filter(|pid| *pid > 0)
+                    .context("提权助手父进程 PID 无效")?;
+                let stop_event_name = event_arg.to_str().context("提权助手停止事件名无效")?;
+                if !is_valid_stop_event_name(stop_event_name) {
+                    bail!("提权助手停止事件名不符合受控格式");
+                }
+                Some(open_lifecycle_signals(parent_pid, stop_event_name)?)
+            }
+            _ => bail!("提权助手参数数量无效"),
+        };
+
         let executable = kernel::bundled_path(&paths, version)?;
         write(
             &writer,
@@ -57,7 +86,7 @@ pub(crate) fn run_if_requested() -> Option<i32> {
             .arg("-f")
             .arg(&paths.runtime_mihomo_config_file)
             .current_dir(&paths.mihomo_data_dir);
-        capture_kernel(command, writer.clone())
+        capture_kernel_with_signals(command, writer.clone(), signals)
     })();
     Some(match result {
         Ok(code) => code,
@@ -66,6 +95,39 @@ pub(crate) fn run_if_requested() -> Option<i32> {
             1
         }
     })
+}
+
+fn is_valid_stop_event_name(name: &str) -> bool {
+    let Some(suffix) = name.strip_prefix(STOP_EVENT_PREFIX) else {
+        return false;
+    };
+    suffix.len() == 32 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn open_lifecycle_signals(
+    parent_pid: u32,
+    stop_event_name: &str,
+) -> Result<(OwnedHandle, OwnedHandle)> {
+    // 高权限助手始终能以 SYNCHRONIZE 打开低权限父进程和同会话命名停止事件。
+    let parent_raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, parent_pid) };
+    if parent_raw.is_null() {
+        return Err(std::io::Error::last_os_error())
+            .with_context(|| format!("主进程 {parent_pid} 已退出或无法打开同步句柄"));
+    }
+    // SAFETY: `parent_raw` 是刚打开的有效进程句柄。
+    let parent = unsafe { OwnedHandle::from_raw_handle(parent_raw as _) };
+
+    let wide_name: Vec<u16> = stop_event_name
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let stop_raw = unsafe { OpenEventW(SYNCHRONIZE, 0, wide_name.as_ptr()) };
+    if stop_raw.is_null() {
+        return Err(std::io::Error::last_os_error()).context("无法打开主进程停止事件");
+    }
+    // SAFETY: `stop_raw` 是刚打开的有效事件句柄。
+    let stop = unsafe { OwnedHandle::from_raw_handle(stop_raw as _) };
+    Ok((parent, stop))
 }
 
 /// 只记录系统版本和 IPv6 全局策略，不枚举用户名、网卡地址或订阅内容。
@@ -109,7 +171,7 @@ fn registry_value(key: &str, name: &str, dword: bool) -> String {
             } else {
                 RRF_RT_REG_SZ
             },
-            std::ptr::null_mut(),
+            ptr::null_mut(),
             data.as_mut_ptr().cast(),
             &mut size,
         )
@@ -136,8 +198,18 @@ fn write(writer: &Option<Arc<TunLogWriter>>, message: &str) {
     }
 }
 
+#[cfg(test)]
+fn capture_kernel(command: Command, writer: Option<Arc<TunLogWriter>>) -> Result<i32> {
+    capture_kernel_with_signals(command, writer, None)
+}
+
 /// 助手持有子进程守护直到退出，并排空两条输出管道；日志失败仍持续读取。
-fn capture_kernel(mut command: Command, writer: Option<Arc<TunLogWriter>>) -> Result<i32> {
+/// 传入父进程与停止事件句柄后，任一信号触发都会在同高权限下立即终止子内核。
+fn capture_kernel_with_signals(
+    mut command: Command,
+    writer: Option<Arc<TunLogWriter>>,
+    signals: Option<(OwnedHandle, OwnedHandle)>,
+) -> Result<i32> {
     let mut guard = KernelProcessGuard::new()?;
     KernelProcessGuard::prepare_command(&mut command);
     let started = std::time::Instant::now();
@@ -159,11 +231,55 @@ fn capture_kernel(mut command: Command, writer: Option<Arc<TunLogWriter>>) -> Re
             child.id()
         ),
     );
+
+    // 监听线程在 child.wait() 返回后立刻经 done_event 唤醒并 join，
+    // 保证 child 句柄在整个监听期间保持有效。
+    let watcher = if let Some((parent, stop)) = signals {
+        let done_raw = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+        if done_raw.is_null() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::last_os_error()).context("无法创建助手内部同步事件");
+        }
+        // SAFETY: `done_raw` 为刚创建的有效匿名事件句柄。
+        let done_event = unsafe { OwnedHandle::from_raw_handle(done_raw as _) };
+        let done_handle_raw = done_event.as_raw_handle() as isize;
+        let child_handle_raw = child.as_raw_handle() as isize;
+        let watcher_writer = writer.clone();
+        let join = thread::Builder::new()
+            .name("tun-lifecycle-watch".to_owned())
+            .spawn(move || {
+                let handles = [
+                    done_handle_raw as HANDLE,
+                    parent.as_raw_handle() as HANDLE,
+                    stop.as_raw_handle() as HANDLE,
+                ];
+                let wait = unsafe {
+                    WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, INFINITE)
+                };
+                if wait == WAIT_OBJECT_0 + 1 {
+                    write(&watcher_writer, "主进程已退出，立即终止提权内核");
+                    unsafe { TerminateProcess(child_handle_raw as HANDLE, 1) };
+                } else if wait == WAIT_OBJECT_0 + 2 {
+                    write(&watcher_writer, "收到主进程停止信号，立即终止提权内核");
+                    unsafe { TerminateProcess(child_handle_raw as HANDLE, 0) };
+                }
+            })
+            .context("无法创建提权助手守护线程")?;
+        Some((done_event, join))
+    } else {
+        None
+    };
+
     let stdout = child.stdout.take().context("内核 stdout 管道缺失")?;
     let stderr = child.stderr.take().context("内核 stderr 管道缺失")?;
     let out = pump(stdout, "stdout", writer.clone())?;
     let err = pump(stderr, "stderr", writer.clone())?;
     let status = child.wait().context("等待提权内核退出失败")?;
+    if let Some((done_event, join)) = watcher {
+        unsafe { SetEvent(done_event.as_raw_handle() as HANDLE) };
+        let _ = join.join();
+    }
     let _ = out.join();
     let _ = err.join();
     write(
@@ -214,6 +330,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn validates_stop_event_name_format() {
+        let valid = format!("{STOP_EVENT_PREFIX}{}", uuid::Uuid::new_v4().simple());
+        assert!(is_valid_stop_event_name(&valid));
+        assert!(!is_valid_stop_event_name("Local\\OtherEvent"));
+        assert!(!is_valid_stop_event_name(&format!(
+            "{STOP_EVENT_PREFIX}short"
+        )));
+        assert!(!is_valid_stop_event_name(&format!(
+            "{STOP_EVENT_PREFIX}{}",
+            "z".repeat(32)
+        )));
+    }
+
+    #[test]
     fn captures_both_streams_redacts_and_preserves_exit_code() {
         let root =
             std::env::temp_dir().join(format!("pure-clash-tun-log-{}", uuid::Uuid::new_v4()));
@@ -231,6 +361,37 @@ mod tests {
         assert!(content.contains("[stderr] tun-init-failed"));
         assert!(content.contains("内核退出"));
         assert!(!content.contains("private-token"));
+        drop(writer);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stop_event_terminates_child_and_flushes_log() {
+        let root =
+            std::env::temp_dir().join(format!("pure-clash-tun-stop-{}", uuid::Uuid::new_v4()));
+        let writer = TunLogWriter::open(&root).unwrap();
+        let event_name = format!("{STOP_EVENT_PREFIX}{}", uuid::Uuid::new_v4().simple());
+        let wide_name: Vec<u16> = event_name.encode_utf16().chain(Some(0)).collect();
+        let stop_raw = unsafe { CreateEventW(ptr::null(), 1, 0, wide_name.as_ptr()) };
+        assert!(!stop_raw.is_null());
+        let stop_owner = unsafe { OwnedHandle::from_raw_handle(stop_raw as _) };
+        let signals = open_lifecycle_signals(std::process::id(), &event_name).unwrap();
+
+        let trigger = thread::spawn(move || {
+            thread::sleep(std::time::Duration::from_millis(250));
+            unsafe { SetEvent(stop_owner.as_raw_handle() as HANDLE) };
+            // 保持事件对象存活直至子进程收到信号退出。
+            thread::sleep(std::time::Duration::from_millis(250));
+        });
+
+        let mut command = Command::new(std::env::var_os("COMSPEC").unwrap());
+        command.args(["/D", "/C", "ping -n 30 127.0.0.1 >nul"]);
+        let code =
+            capture_kernel_with_signals(command, Some(writer.clone()), Some(signals)).unwrap();
+        trigger.join().unwrap();
+        assert_eq!(code, 0);
+        let content = std::fs::read_to_string(root.join("tun-kernel.log")).unwrap();
+        assert!(content.contains("收到主进程停止信号"));
         drop(writer);
         std::fs::remove_dir_all(root).unwrap();
     }

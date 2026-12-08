@@ -597,10 +597,14 @@ fn render_listener_row(
 ) -> AnyElement {
     let id_for_del = listener.id.clone();
     let title = format!(
-        "{} ({}:{})",
-        listener.name, listener.listener_type, listener.port
+        "{} ({} {}:{})",
+        listener.name,
+        listener.listener_type,
+        listener.listen_addr(),
+        listener.port
     );
     let current_rule = listener.rule.clone();
+    let allow_lan = listener.allow_lan;
 
     div()
         .min_h(px(48.0))
@@ -613,6 +617,7 @@ fn render_listener_row(
         .border_color(palette.border)
         .child(
             div()
+                .min_w_0()
                 .flex_1()
                 .text_sm()
                 .font_medium()
@@ -621,9 +626,35 @@ fn render_listener_row(
         )
         .child(
             div()
+                .flex_shrink_0()
                 .flex()
                 .items_center()
                 .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .p_0p5()
+                        .rounded_sm()
+                        .bg(palette.surface_alt)
+                        .border_1()
+                        .border_color(palette.border)
+                        .child(listener_scope_chip(
+                            &listener.id,
+                            false,
+                            tr("settings.listener_scope_local"),
+                            allow_lan,
+                            palette,
+                            cx,
+                        ))
+                        .child(listener_scope_chip(
+                            &listener.id,
+                            true,
+                            tr("settings.listener_scope_lan"),
+                            allow_lan,
+                            palette,
+                            cx,
+                        )),
+                )
                 .child(
                     div()
                         .flex()
@@ -689,6 +720,50 @@ fn render_listener_row(
         .into_any_element()
 }
 
+fn listener_scope_chip(
+    listener_id: &str,
+    allow_lan: bool,
+    label: SharedString,
+    current: bool,
+    palette: Palette,
+    cx: &mut Context<PureClash>,
+) -> AnyElement {
+    let active = allow_lan == current;
+    let id_owned = listener_id.to_owned();
+    let chip_id = SharedString::from(format!(
+        "listener-scope-{}-{}",
+        listener_id,
+        if allow_lan { "lan" } else { "local" }
+    ));
+
+    div()
+        .id(chip_id)
+        .h(px(24.0))
+        .px_2()
+        .rounded_sm()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .text_xs()
+        .font_medium()
+        .bg(if active {
+            palette.surface
+        } else {
+            palette.surface_alt
+        })
+        .text_color(if active {
+            palette.accent
+        } else {
+            palette.muted
+        })
+        .child(label)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.update_custom_listener_lan(id_owned.clone(), allow_lan, cx);
+        }))
+        .into_any_element()
+}
+
 fn listener_rule_chip(
     listener_id: &str,
     rule_val: Option<&'static str>,
@@ -744,6 +819,7 @@ fn render_listener_add_form(
     cx: &mut Context<PureClash>,
 ) -> AnyElement {
     let current_type = app.listener_form_type.clone();
+    let current_allow_lan = app.listener_form_allow_lan;
     let current_rule = app.listener_form_rule.clone();
 
     div()
@@ -794,6 +870,29 @@ fn render_listener_add_form(
                         .child(form_type_option("http", &current_type, palette, cx))
                         .child(form_type_option("socks", &current_type, palette, cx))
                         .child(form_type_option("mixed", &current_type, palette, cx)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .p_0p5()
+                        .rounded_sm()
+                        .bg(palette.surface_alt)
+                        .border_1()
+                        .border_color(palette.border)
+                        .child(form_scope_option(
+                            false,
+                            tr("settings.listener_scope_local"),
+                            current_allow_lan,
+                            palette,
+                            cx,
+                        ))
+                        .child(form_scope_option(
+                            true,
+                            tr("settings.listener_scope_lan"),
+                            current_allow_lan,
+                            palette,
+                            cx,
+                        )),
                 ),
         )
         .child(
@@ -858,6 +957,47 @@ fn render_listener_add_form(
                         .on_click(cx.listener(|this, _, _, cx| this.add_custom_listener(cx))),
                 ),
         )
+        .into_any_element()
+}
+
+fn form_scope_option(
+    allow_lan: bool,
+    label: SharedString,
+    current: bool,
+    palette: Palette,
+    cx: &mut Context<PureClash>,
+) -> AnyElement {
+    let active = allow_lan == current;
+    let id = if allow_lan {
+        "form-listener-scope-lan"
+    } else {
+        "form-listener-scope-local"
+    };
+    div()
+        .id(id)
+        .h(px(24.0))
+        .px_2p5()
+        .rounded_sm()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .text_xs()
+        .font_medium()
+        .bg(if active {
+            palette.surface
+        } else {
+            palette.surface_alt
+        })
+        .text_color(if active {
+            palette.accent
+        } else {
+            palette.muted
+        })
+        .child(label)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.set_listener_form_allow_lan(allow_lan, cx);
+        }))
         .into_any_element()
 }
 

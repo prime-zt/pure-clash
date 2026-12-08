@@ -32,10 +32,22 @@ impl KernelProcessGuard {
     }
 
     /// 提权启动的内核经 ShellExecute 返回的原生句柄加入 Job Object。
+    ///
+    /// 标准 UAC（Medium → High）下 `ShellExecuteExW` 返回的句柄不含 `PROCESS_SET_QUOTA`，
+    /// `AssignProcessToJobObject` 会返回 `PermissionDenied`；此时由高权限提权助手内部
+    /// 监听父进程退出与关闭事件负责回收，不视为启动失败。
     pub(crate) fn attach_handle(&mut self, process_handle: isize) -> Result<()> {
-        self.job
-            .assign_handle(process_handle as _)
-            .context("无法将提权的 Mihomo 加入 Job Object")
+        if let Err(error) = self.job.assign_handle(process_handle as _) {
+            if error.kind() == std::io::ErrorKind::PermissionDenied {
+                log_debug!(
+                    "kernel",
+                    "标准 UAC 受限句柄无法直接挂接父进程 Job Object，交由提权助手父进程守护接管"
+                );
+                return Ok(());
+            }
+            return Err(error).context("无法将提权的 Mihomo 加入 Job Object");
+        }
+        Ok(())
     }
 
     /// Windows 的 TerminateProcess 本就无差别终止；处理退出竞态后返回。

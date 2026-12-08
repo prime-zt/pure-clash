@@ -25,20 +25,37 @@ use crate::{
     platform::AppPaths,
 };
 
-/// 单个配置文件的磁盘路径。
+/// 校验配置标识仅为安全单文件名，防止篡改的 app.json 触发路径穿越。
+pub(crate) fn is_valid_profile_id(id: &str) -> bool {
+    !id.is_empty()
+        && id != "."
+        && id != ".."
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+/// 单个配置文件的磁盘路径；调用方应先校验 id 或经 `safe_profile_yaml_path` 访问。
 pub(crate) fn profile_yaml_path(paths: &AppPaths, id: &str) -> PathBuf {
     paths.profiles_dir.join(format!("{id}.yaml"))
 }
 
+fn safe_profile_yaml_path(paths: &AppPaths, id: &str) -> Result<PathBuf> {
+    if !is_valid_profile_id(id) {
+        bail!("配置标识格式无效：{id}");
+    }
+    Ok(profile_yaml_path(paths, id))
+}
+
 /// 读取已保存的配置内容。
 pub(crate) fn read_profile(paths: &AppPaths, id: &str) -> Result<String> {
-    let path = profile_yaml_path(paths, id);
+    let path = safe_profile_yaml_path(paths, id)?;
     fs::read_to_string(&path).with_context(|| format!("无法读取配置：{}", path.display()))
 }
 
 /// 删除配置文件；文件不存在时视为成功。
 pub(crate) fn delete_profile_file(paths: &AppPaths, id: &str) -> Result<()> {
-    let path = profile_yaml_path(paths, id);
+    let path = safe_profile_yaml_path(paths, id)?;
     if path.exists() {
         fs::remove_file(&path).with_context(|| format!("无法删除配置：{}", path.display()))?;
     }
@@ -65,7 +82,7 @@ pub(crate) fn validate_and_store(
     let baseline = ensure_baseline(paths)?;
     let runtime = merge_runtime(content, &baseline)?;
     validate_kernel_config(paths, version, &runtime)?;
-    let profile_file = profile_yaml_path(paths, id);
+    let profile_file = safe_profile_yaml_path(paths, id)?;
     crate::platform::file::atomic_write(&profile_file, content.as_bytes())
         .with_context(|| format!("无法写入配置：{}", profile_file.display()))?;
     Ok(runtime)
@@ -136,10 +153,11 @@ pub(crate) fn default_name_from_path(path: &Path) -> Option<String> {
     (!name.is_empty() && !name.starts_with('.')).then_some(name)
 }
 
-/// 从订阅 URL 派生默认显示名：取主机名部分。
+/// 从订阅 URL 派生默认显示名：剥离凭据后取主机名部分。
 pub(crate) fn default_name_from_url(url: &str) -> Option<String> {
     let rest = url.split("://").nth(1)?;
-    let host = rest.split(['/', '?', '#']).next()?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?;
     if host.is_empty() {
         None
     } else {
@@ -1053,5 +1071,35 @@ rules:
 
         process.stop().expect("应停止内核");
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn profile_id_validation_rejects_traversal_and_separators() {
+        assert!(is_valid_profile_id("0123456789abcdef0123456789abcdef"));
+        assert!(is_valid_profile_id("my-profile_1"));
+        assert!(!is_valid_profile_id(""));
+        assert!(!is_valid_profile_id("."));
+        assert!(!is_valid_profile_id(".."));
+        assert!(!is_valid_profile_id("../app"));
+        assert!(!is_valid_profile_id("a/b"));
+        assert!(!is_valid_profile_id(r"a\b"));
+        assert!(!is_valid_profile_id("a.yaml"));
+    }
+
+    #[test]
+    fn default_name_from_url_strips_embedded_credentials() {
+        assert_eq!(
+            default_name_from_url("https://user:s3cr3t@sub.example.com:8443/path").as_deref(),
+            Some("sub.example.com:8443")
+        );
+        assert_eq!(
+            default_name_from_url("https://token@sub.example.com/sub").as_deref(),
+            Some("sub.example.com")
+        );
+        assert_eq!(
+            default_name_from_url("https://sub.example.com/sub").as_deref(),
+            Some("sub.example.com")
+        );
+        assert_eq!(default_name_from_url("https://user:pass@/path"), None);
     }
 }

@@ -109,9 +109,54 @@ fn main() {
             binary_path.display()
         )
     }
+    // 编译期同时复核内核二进制、wintun 驱动与许可证哈希，让 Windows 与 Linux 构建拥有同一供应链保障。
+    let binary_size = target
+        .get("binary_size")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|size| *size > 0)
+        .unwrap_or_else(|| {
+            panic!(
+                "内置 Mihomo manifest 目标 {target_key} 缺少有效 binary_size：{}",
+                manifest_path.display()
+            )
+        });
+    let binary_sha256 = target
+        .get("binary_sha256")
+        .and_then(serde_json::Value::as_str)
+        .filter(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .unwrap_or_else(|| {
+            panic!(
+                "内置 Mihomo manifest 目标 {target_key} 缺少有效 binary_sha256：{}",
+                manifest_path.display()
+            )
+        });
+    validate_file_digest(&binary_path, binary_size, binary_sha256, "内置 Mihomo 内核");
+
+    let kernel_dir = manifest_path
+        .parent()
+        .expect("内置 Mihomo manifest 应位于版本目录");
+    let kernel_notice = kernel_dir.join("NOTICE.md");
+    if !kernel_notice.is_file() {
+        panic!("内置 Mihomo NOTICE.md 不存在：{}", kernel_notice.display());
+    }
+    let license_sha256 = manifest
+        .get("license_sha256")
+        .and_then(serde_json::Value::as_str)
+        .filter(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .unwrap_or_else(|| {
+            panic!(
+                "内置 Mihomo manifest 缺少有效 license_sha256：{}",
+                manifest_path.display()
+            )
+        });
+    validate_canonical_utf8_digest(
+        &kernel_dir.join("LICENSE"),
+        license_sha256,
+        "内置 Mihomo 许可证",
+    );
 
     // Windows 依赖 wintun 驱动才能启用 TUN，manifest 声明了它的版本与哈希来源，
-    // 编译期与内核一起校验存在性，避免发布缺少 TUN 能力的安装包。
+    // 编译期与内核一起校验存在性及哈希，避免发布缺少或损坏 TUN 能力的安装包。
     if let Some(wintun) = target.get("wintun") {
         let file = wintun
             .get("file")
@@ -125,17 +170,33 @@ fn main() {
             .unwrap_or_else(|| {
                 panic!("内置 Mihomo manifest 目标 {target_key} 的 wintun.file 不是安全的文件名")
             });
-        let wintun_path = manifest_path.parent().expect("应位于版本目录").join(file);
+        let wintun_path = kernel_dir.join(file);
         if !wintun_path.is_file() {
             panic!(
                 "内置 Mihomo 文件不存在：{}（目标 {target_key} 的 TUN 需要 {file}，请从 manifest 记录的官方地址获取）",
                 wintun_path.display()
             )
         }
+        let wintun_size = wintun
+            .get("file_size")
+            .and_then(serde_json::Value::as_u64)
+            .filter(|size| *size > 0)
+            .unwrap_or_else(|| {
+                panic!("内置 Mihomo manifest 目标 {target_key} 缺少有效 wintun.file_size")
+            });
+        let wintun_sha256 = wintun
+            .get("file_sha256")
+            .and_then(serde_json::Value::as_str)
+            .filter(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .unwrap_or_else(|| {
+                panic!("内置 Mihomo manifest 目标 {target_key} 缺少有效 wintun.file_sha256")
+            });
+        validate_file_digest(&wintun_path, wintun_size, wintun_sha256, "内置 wintun 驱动");
     }
 
     println!("cargo:rustc-env=PURE_CLASH_DEFAULT_MIHOMO_VERSION={version}");
     println!("cargo:rustc-env=PURE_CLASH_DEFAULT_MIHOMO_BINARY={binary}");
+    println!("cargo:rustc-env=PURE_CLASH_DEFAULT_MIHOMO_SHA256={binary_sha256}");
 }
 
 /// 构建期复核随包 Geo 数据，保证所有发行产物使用同一份受控快照。
@@ -240,6 +301,16 @@ fn validate_bundled_geodata(root: &Path) {
         .len();
     validate_file_digest(&license, license_size, license_hash, "Geo 数据许可证");
     println!("cargo:rustc-env=PURE_CLASH_BUNDLED_GEODATA_REVISION={source_commit}");
+}
+
+fn validate_canonical_utf8_digest(path: &Path, expected_hash: &str, label: &str) {
+    let text = fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("无法读取{label}文件 {}：{error}", path.display()));
+    let canonical = text.replace("\r\n", "\n").replace('\r', "\n");
+    let actual = format!("{:x}", Sha256::digest(canonical.as_bytes()));
+    if !actual.eq_ignore_ascii_case(expected_hash) {
+        panic!("{label} SHA-256 不匹配：{}", path.display());
+    }
 }
 
 fn validate_file_digest(path: &Path, expected_size: u64, expected_hash: &str, label: &str) {

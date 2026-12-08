@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 <#
 .SYNOPSIS
 构建 release 可执行文件并生成 Windows 安装包或便携 ZIP。
@@ -312,12 +312,12 @@ try {
         "/DPROJECT_LICENSE_SOURCE=$projectLicense"
         "/DINSTALLER_OUTPUT=$installerOutput"
         "/DINSTALL_SIZE_KB=$installSizeKb"
-        $nsisScript
     )
-    # wintun 驱动随内核打包；NSIS 脚本按 define 是否存在决定是否安装。
+    # wintun 驱动随内核打包；makensis 按参数顺序解析 /D，必须放在脚本路径之前。
     if ($wintunSource) {
         $nsisArguments += "/DKERNEL_WINTUN_SOURCE=$wintunSource"
     }
+    $nsisArguments += $nsisScript
 
     & $makensis @nsisArguments
     if ($LASTEXITCODE -ne 0) {

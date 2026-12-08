@@ -257,18 +257,7 @@ impl TextInput {
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {
-        let mut utf8_offset = 0;
-        let mut utf16_count = 0;
-
-        for ch in self.content.chars() {
-            if utf16_count >= offset {
-                break;
-            }
-            utf16_count += ch.len_utf16();
-            utf8_offset += ch.len_utf8();
-        }
-
-        utf8_offset
+        utf16_offset_to_utf8(&self.content, offset)
     }
 
     fn offset_to_utf16(&self, offset: usize) -> usize {
@@ -367,6 +356,7 @@ impl EntityInputHandler for TextInput {
                 .into();
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         self.marked_range.take();
+        self.last_layout = None;
         cx.notify();
     }
 
@@ -392,11 +382,13 @@ impl EntityInputHandler for TextInput {
         } else {
             self.marked_range = None;
         }
+        // `new_selected_range_utf16` 是相对 `new_text` 的 UTF-16 偏移，必须按 `new_text` 换算并叠加 `range.start`。
         self.selected_range = new_selected_range_utf16
             .as_ref()
-            .map(|range_utf16| self.range_from_utf16(range_utf16))
-            .map(|new_range| new_range.start + range.start..new_range.end + range.end)
+            .map(|range_utf16| utf16_range_to_utf8(new_text, range_utf16))
+            .map(|new_range| range.start + new_range.start..range.start + new_range.end)
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
+        self.last_layout = None;
 
         cx.notify();
     }
@@ -428,13 +420,34 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
+        if self.content.is_empty() {
+            return Some(0);
+        }
         let line_point = self.last_bounds?.localize(&point)?;
         let last_layout = self.last_layout.as_ref()?;
-
-        assert_eq!(last_layout.text, self.content);
+        if last_layout.text != self.content {
+            return None;
+        }
         let utf8_index = last_layout.index_for_x(point.x - line_point.x)?;
         Some(self.offset_to_utf16(utf8_index))
     }
+}
+
+fn utf16_offset_to_utf8(text: &str, offset: usize) -> usize {
+    let mut utf8_offset = 0;
+    let mut utf16_count = 0;
+    for ch in text.chars() {
+        if utf16_count >= offset {
+            break;
+        }
+        utf16_count += ch.len_utf16();
+        utf8_offset += ch.len_utf8();
+    }
+    utf8_offset
+}
+
+fn utf16_range_to_utf8(text: &str, range_utf16: &Range<usize>) -> Range<usize> {
+    utf16_offset_to_utf8(text, range_utf16.start)..utf16_offset_to_utf8(text, range_utf16.end)
 }
 
 /// 输入内容的实际渲染元素；负责排版、光标与选区绘制。
@@ -663,3 +676,23 @@ impl Focusable for TextInput {
 // 保留 Keystroke 导入引用：占位避免 unused 告警，后续输入过滤时使用。
 #[allow(dead_code)]
 fn _keystroke_marker(_: &Keystroke) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf16_range_conversion_handles_cjk_and_surrogate_pairs() {
+        // 中文每字 3 字节 UTF-8 / 1 个 UTF-16 码元；emoji 4 字节 UTF-8 / 2 个 UTF-16 码元。
+        let text = "中文😀a";
+        assert_eq!(utf16_offset_to_utf8(text, 0), 0);
+        assert_eq!(utf16_offset_to_utf8(text, 1), 3);
+        assert_eq!(utf16_offset_to_utf8(text, 2), 6);
+        // 落在 surrogate pair 中间或越界时都应收敛到合法字符边界且不 panic。
+        assert!(text.is_char_boundary(utf16_offset_to_utf8(text, 3)));
+        assert_eq!(utf16_offset_to_utf8(text, 4), 10);
+        assert_eq!(utf16_offset_to_utf8(text, 5), text.len());
+        assert_eq!(utf16_offset_to_utf8(text, 99), text.len());
+        assert_eq!(utf16_range_to_utf8(text, &(1..4)), 3..10);
+    }
+}

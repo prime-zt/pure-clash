@@ -269,7 +269,7 @@ impl LocalBaseline {
         );
         set("secret", Value::from(self.secret.clone()));
 
-        // 自定义入站监听列表
+        // 自定义入站监听列表；显式写入 listen，避免 Mihomo 默认绑定 0.0.0.0 意外暴露局域网。
         if !self.listeners.is_empty() {
             let seq: Vec<Value> = self
                 .listeners
@@ -281,6 +281,7 @@ impl LocalBaseline {
                         Value::from("type"),
                         Value::from(listener.listener_type.clone()),
                     );
+                    item.insert(Value::from("listen"), Value::from(listener.listen_addr()));
                     item.insert(Value::from("port"), Value::from(listener.port));
                     if let Some(rule) = &listener.rule {
                         item.insert(Value::from("rule"), Value::from(rule.clone()));
@@ -379,6 +380,10 @@ fn parse_baseline(content: &str) -> Result<LocalBaseline> {
                     }
                     let listener_type = map.get("type")?.as_str()?.to_owned();
                     let port = map.get("port")?.as_u64()? as u16;
+                    let allow_lan = map
+                        .get("listen")
+                        .and_then(Value::as_str)
+                        .is_some_and(|addr| addr == "0.0.0.0" || addr == "::");
                     let rule = map.get("rule").and_then(Value::as_str).map(str::to_owned);
                     let proxy = map.get("proxy").and_then(Value::as_str).map(str::to_owned);
                     Some(CustomListener {
@@ -386,6 +391,7 @@ fn parse_baseline(content: &str) -> Result<LocalBaseline> {
                         name,
                         listener_type,
                         port,
+                        allow_lan,
                         rule,
                         proxy,
                     })
@@ -440,14 +446,51 @@ pub(crate) fn merge_runtime(profile_yaml: &str, baseline: &LocalBaseline) -> Res
     let profile = parse_profile(profile_yaml)?;
     let mut mapping = profile;
     baseline.insert_baseline_fields(&mut mapping);
-    // 外部 UI 由订阅提供时可能指向任意目录，客户端不提供该能力，直接剔除。
-    mapping.remove(Value::from("external-ui"));
-    mapping.remove(Value::from("external-ui-name"));
-    // controller IPC 路径属于本机边界，订阅不得让 root TUN 服务在任意位置建 socket。
-    mapping.remove(Value::from("external-controller-unix"));
-    mapping.remove(Value::from("external-controller-pipe"));
+    // 剔除订阅不得控制的外部控制面、独立入站、信任根、系统校时与自动下载字段。
+    for key in [
+        "external-ui",
+        "external-ui-name",
+        "external-ui-url",
+        "external-controller-unix",
+        "external-controller-pipe",
+        "external-controller-tls",
+        "external-controller-cors",
+        "external-doh-server",
+        "tunnels",
+        "tuic-server",
+        "ss-config",
+        "vmess-config",
+        "tls",
+        "ntp",
+        "geox-url",
+        "geo-auto-update",
+        "geo-update-interval",
+        "iptables",
+    ] {
+        mapping.remove(Value::from(key));
+    }
+    // 非 TUN 模式下保留订阅自带 DNS，但阻止订阅通过 dns.listen 暴露局域网监听。
+    if !baseline.tun_enable
+        && let Some(dns) = mapping
+            .get_mut(Value::from("dns"))
+            .and_then(Value::as_mapping_mut)
+        && let Some(listen) = dns.get(Value::from("listen")).and_then(Value::as_str)
+        && !is_loopback_listen_addr(listen)
+    {
+        dns.remove(Value::from("listen"));
+    }
 
     serde_yaml::to_string(&Value::Mapping(mapping)).context("无法序列化运行时配置")
+}
+
+/// 判断 `host:port` 或裸端口监听地址是否仅绑定本机回环。
+fn is_loopback_listen_addr(addr: &str) -> bool {
+    let addr = addr.trim();
+    if let Ok(socket) = addr.parse::<std::net::SocketAddr>() {
+        return socket.ip().is_loopback();
+    }
+    addr.strip_prefix("localhost:")
+        .is_some_and(|port| port.parse::<u16>().is_ok())
 }
 
 /// 解析并结构校验订阅配置；返回顶层 mapping。
@@ -456,10 +499,13 @@ fn parse_profile(profile_yaml: &str) -> Result<Mapping> {
     let profile_yaml = profile_yaml
         .strip_prefix('\u{feff}')
         .unwrap_or(profile_yaml);
-    let value: Value = serde_yaml::from_str(profile_yaml).context("配置不是有效的 YAML")?;
-    let Value::Mapping(mapping) = value else {
+    let mut value: Value = serde_yaml::from_str(profile_yaml).context("配置不是有效的 YAML")?;
+    // 先展开 YAML `<<:` 合并键，避免未展开的合并映射绕过顶层基线覆盖与危险字段剔除。
+    value.apply_merge().context("配置中的 YAML 合并键无效")?;
+    let Value::Mapping(mut mapping) = value else {
         bail!("配置顶层必须是 YAML 映射");
     };
+    mapping.remove(Value::from("<<"));
 
     // 普通条目是列表，provider 则按名称索引为映射；只预检容器类型，
     // provider 内容和引用完整性仍交给同版本内核 `-t` 终审。
@@ -611,7 +657,26 @@ pub(crate) fn validate_kernel_config(paths: &AppPaths, version: &str, config: &s
     let temp = paths
         .mihomo_config_dir
         .join(format!("validate-{}.yaml", Uuid::new_v4().simple()));
-    fs::write(&temp, config).with_context(|| format!("无法写入校验配置：{}", temp.display()))?;
+    let write_result = (|| -> std::io::Result<()> {
+        use std::io::Write;
+
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        // 校验临时文件包含 controller secret，Unix 上收紧为 0600。
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp)?;
+        file.write_all(config.as_bytes())?;
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temp);
+        return Err(error).with_context(|| format!("无法写入校验配置：{}", temp.display()));
+    }
     let result = crate::mihomo::process::validate_config(&executable, paths, &temp);
     let _ = fs::remove_file(&temp);
     result
@@ -1223,6 +1288,7 @@ rules:
                 name: "http-in".to_string(),
                 listener_type: "http".to_string(),
                 port: 7891,
+                allow_lan: false,
                 rule: Some("direct".to_string()),
                 proxy: None,
             },
@@ -1231,24 +1297,29 @@ rules:
                 name: "socks-in".to_string(),
                 listener_type: "socks".to_string(),
                 port: 7892,
+                allow_lan: true,
                 rule: None,
                 proxy: Some("DIRECT".to_string()),
             },
         ];
         let yaml = b.to_yaml();
         assert!(yaml.contains("name: http-in"));
+        assert!(yaml.contains("listen: 127.0.0.1"));
         assert!(yaml.contains("port: 7891"));
         assert!(yaml.contains("rule: direct"));
         assert!(yaml.contains("name: socks-in"));
+        assert!(yaml.contains("listen: 0.0.0.0"));
         assert!(yaml.contains("proxy: DIRECT"));
 
         let restored = parse_baseline(&yaml).expect("自定义监听应能回读");
         assert_eq!(restored.listeners.len(), 2);
         assert_eq!(restored.listeners[0].name, "http-in");
         assert_eq!(restored.listeners[0].port, 7891);
+        assert!(!restored.listeners[0].allow_lan);
         assert_eq!(restored.listeners[0].rule.as_deref(), Some("direct"));
         assert_eq!(restored.listeners[1].name, "socks-in");
         assert_eq!(restored.listeners[1].port, 7892);
+        assert!(restored.listeners[1].allow_lan);
         assert_eq!(restored.listeners[1].proxy.as_deref(), Some("DIRECT"));
     }
 
@@ -1286,6 +1357,7 @@ rules:
             name: "test".into(),
             listener_type: "http".into(),
             port: local.subscription_direct_port,
+            allow_lan: false,
             rule: None,
             proxy: None,
         });
@@ -1326,6 +1398,7 @@ rules:
             name: "custom".into(),
             listener_type: "http".into(),
             port: local.subscription_direct_port,
+            allow_lan: false,
             rule: None,
             proxy: None,
         });
@@ -1344,6 +1417,7 @@ rules:
                 name: "http".to_string(),
                 listener_type: "http".to_string(),
                 port: 7891,
+                allow_lan: false,
                 rule: None,
                 proxy: None,
             },
@@ -1352,6 +1426,7 @@ rules:
                 name: "socks".to_string(),
                 listener_type: "socks".to_string(),
                 port: 7891, // 冲突
+                allow_lan: false,
                 rule: None,
                 proxy: None,
             },
@@ -1363,6 +1438,7 @@ rules:
             name: "http".to_string(),
             listener_type: "http".to_string(),
             port: 7890,
+            allow_lan: false,
             rule: None,
             proxy: None,
         }];
@@ -1373,6 +1449,7 @@ rules:
             name: "invalid".to_string(),
             listener_type: "unknown".to_string(),
             port: 8080,
+            allow_lan: false,
             rule: None,
             proxy: None,
         }];
@@ -1384,6 +1461,7 @@ rules:
                 name: "http".to_string(),
                 listener_type: "http".to_string(),
                 port: 7891,
+                allow_lan: false,
                 rule: Some("rule".to_string()),
                 proxy: None,
             },
@@ -1392,10 +1470,151 @@ rules:
                 name: "socks".to_string(),
                 listener_type: "socks".to_string(),
                 port: 7892,
+                allow_lan: true,
                 rule: Some("direct".to_string()),
                 proxy: None,
             },
         ];
         assert!(validate_listeners(7890, "127.0.0.1:9097", &valid).is_ok());
+    }
+
+    #[test]
+    fn merge_blocks_yaml_merge_key_bypass_and_strips_dangerous_sections() {
+        let profile = "\
+_sneaky: &sneaky
+  external-controller: 0.0.0.0:9090
+  secret: attacker
+  tun:
+    enable: true
+  tunnels:
+    - tcp,0.0.0.0:8888,127.0.0.1:22
+<<: *sneaky
+external-controller-tls: 0.0.0.0:9443
+external-doh-server: /dns-query
+external-ui: ui
+external-ui-url: https://example.com/ui.zip
+tls:
+  certificate: /etc/ssl/cert.pem
+ntp:
+  enable: true
+geox-url:
+  geoip: https://example.com/geoip.dat
+geo-auto-update: true
+geo-update-interval: 1
+iptables:
+  enable: true
+dns:
+  enable: true
+  listen: 0.0.0.0:5353
+  nameserver:
+    - 1.1.1.1
+proxies: []
+rules:
+  - MATCH,DIRECT
+";
+        let merged = merge_runtime(profile, &baseline()).expect("应安全完成合并");
+        let value: Value = serde_yaml::from_str(&merged).expect("应是有效 YAML");
+        let mapping = value.as_mapping().expect("顶层应是映射");
+
+        assert_eq!(
+            mapping.get(Value::from("external-controller")),
+            Some(&Value::from("127.0.0.1:9097"))
+        );
+        assert_eq!(
+            mapping.get(Value::from("secret")),
+            Some(&Value::from("test-secret"))
+        );
+        assert_eq!(
+            mapping
+                .get(Value::from("tun"))
+                .and_then(|v| v.get("enable"))
+                .and_then(Value::as_bool),
+            Some(false)
+        );
+        for key in [
+            "<<",
+            "tunnels",
+            "external-controller-tls",
+            "external-doh-server",
+            "external-ui",
+            "external-ui-url",
+            "tls",
+            "ntp",
+            "geox-url",
+            "geo-auto-update",
+            "geo-update-interval",
+            "iptables",
+        ] {
+            assert!(
+                !mapping.contains_key(Value::from(key)),
+                "危险键 {key} 应被移除"
+            );
+        }
+        assert!(
+            mapping
+                .get(Value::from("dns"))
+                .and_then(|v| v.get("listen"))
+                .is_none(),
+            "非回环 dns.listen 应被剥离"
+        );
+    }
+
+    #[test]
+    fn merge_preserves_loopback_dns_listen_when_tun_is_off() {
+        let profile = "\
+dns:
+  enable: true
+  listen: 127.0.0.1:1053
+  nameserver:
+    - 1.1.1.1
+rules:
+  - MATCH,DIRECT
+";
+        let merged = merge_runtime(profile, &baseline()).expect("应完成合并");
+        let value: Value = serde_yaml::from_str(&merged).expect("应是有效 YAML");
+        assert_eq!(
+            value
+                .get("dns")
+                .and_then(|v| v.get("listen"))
+                .and_then(Value::as_str),
+            Some("127.0.0.1:1053")
+        );
+    }
+
+    #[test]
+    fn custom_listeners_emit_explicit_local_or_lan_listen_address() {
+        let mut local = baseline();
+        local.listeners = vec![
+            CustomListener {
+                id: "local".into(),
+                name: "local-http".into(),
+                listener_type: "http".into(),
+                port: 7891,
+                allow_lan: false,
+                rule: None,
+                proxy: None,
+            },
+            CustomListener {
+                id: "lan".into(),
+                name: "lan-socks".into(),
+                listener_type: "socks".into(),
+                port: 7892,
+                allow_lan: true,
+                rule: Some("direct".into()),
+                proxy: None,
+            },
+        ];
+        let merged = merge_runtime("rules:\n  - MATCH,DIRECT\n", &local).expect("应完成合并");
+        let value: Value = serde_yaml::from_str(&merged).expect("应是有效 YAML");
+        let listeners = value["listeners"].as_sequence().expect("应存在 listeners");
+        assert_eq!(listeners.len(), 2);
+        assert_eq!(listeners[0]["listen"].as_str(), Some("127.0.0.1"));
+        assert_eq!(listeners[1]["listen"].as_str(), Some("0.0.0.0"));
+        let parsed = parse_baseline(&local.to_yaml()).expect("应成功解析带自定义监听的基线");
+        assert_eq!(parsed.listeners.len(), 2);
+        assert_eq!(parsed.listeners[0].name, "local-http");
+        assert!(!parsed.listeners[0].allow_lan);
+        assert_eq!(parsed.listeners[1].name, "lan-socks");
+        assert!(parsed.listeners[1].allow_lan);
     }
 }

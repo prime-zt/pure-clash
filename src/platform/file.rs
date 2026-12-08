@@ -23,9 +23,17 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let temporary = parent.join(format!(".{name}.tmp-{}", Uuid::new_v4().simple()));
 
     let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        // Unix 上统一使用 0600，防止本地密钥与订阅配置被同机其他用户读取，
+        // 同时避免默认 umask 0002 下写出 0664 导致 Linux TUN root 服务拒绝资源。
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+
+            options.mode(0o600);
+        }
+        let mut file = options
             .open(&temporary)
             .with_context(|| format!("无法创建临时文件：{}", temporary.display()))?;
         file.write_all(bytes)?;
