@@ -134,7 +134,7 @@ exec "$PC_UPDATER_TARGET" >/dev/null 2>&1
         &[
             ("PC_UPDATER_PID", std::process::id().to_string().into()),
             ("PC_UPDATER_SRC", installer_path.as_os_str().to_os_string()),
-            ("PC_UPDATER_TARGET", target.into_os_string()),
+            ("PC_UPDATER_TARGET", target.as_os_str().to_os_string()),
             ("PC_UPDATER_LOG", log_file.as_os_str().to_os_string()),
         ],
     )
