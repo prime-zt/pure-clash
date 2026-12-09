@@ -51,7 +51,7 @@
 ## Stack and commands
 
 - Rust 2024 edition. GPUI and `gpui_platform` use Zed `v1.17.2` commit `c8e44cfa7bda9b2e22c8d6934d78969352e7f61a`. `rust-i18n = 4.2.1`, Windows `tray-icon = 0.24.2`; Unix process handling uses `libc`, non-Windows directory resolution uses `directories = 6.0`.
-- Package version: `0.3.2`. The matching release tag is `v0.3.2`.
+- Package version: `0.3.3`. The matching release tag is `v0.3.3`.
 - Keep the single-package structure. Platform-neutral code stays in `src/platform/mod.rs`; add OS submodules only for real integrations.
 - Verify every Mihomo API, CLI option, and config field against the official documentation and pinned kernel. Check GPUI examples at the pinned revision before changing APIs; GPUI remains pre-1.0.
 - Run: `cargo run`. Check: `cargo check`. Tests: `cargo test`. Format: `cargo fmt --check`. Release build: `cargo build --release`.
