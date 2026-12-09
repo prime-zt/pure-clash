@@ -2,11 +2,12 @@
 
 #[cfg(target_os = "linux")]
 use gpui::Decorations;
-use gpui::{AnyElement, Context, Styled, Window, div, px};
+use gpui::{AnyElement, Context, Styled, Window, div, px, relative, rgb};
 use rust_i18n::t;
 
+use super::about::{UpdateDownloadState, download_percent};
 use super::*;
-use crate::assets::{ICON_INFO, ICON_TERMINAL};
+use crate::assets::{ICON_INFO, ICON_REFRESH_CW, ICON_TERMINAL};
 use crate::theme::{FontWeightExt, Palette};
 
 pub(super) fn render_sidebar(
@@ -59,6 +60,7 @@ pub(super) fn render_sidebar(
             ),
         )
         .child(div().flex_1())
+        .children(sidebar_update_download(app, palette, cx))
         .child(sidebar_runtime(app, palette, cx))
         .child(
             div()
@@ -140,6 +142,179 @@ fn nav_item(
         .child(page.label())
         .on_click(cx.listener(move |this, _, _, cx| this.select_page(page, cx)))
         .into_any_element()
+}
+
+fn sidebar_update_download(
+    app: &PureClash,
+    palette: Palette,
+    cx: &mut Context<PureClash>,
+) -> Option<AnyElement> {
+    match &app.update_download {
+        UpdateDownloadState::Idle => None,
+        UpdateDownloadState::Downloading {
+            version,
+            downloaded,
+            total,
+        } => {
+            let percent = download_percent(*downloaded, *total);
+            let fraction = if *total > 0 {
+                (*downloaded as f32 / *total as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let bytes_text = if *total > 0 {
+                format!("{} / {}", format_bytes(*downloaded), format_bytes(*total))
+            } else {
+                format_bytes(*downloaded)
+            };
+
+            Some(
+                div()
+                    .id("sidebar-update-progress")
+                    .mx_3()
+                    .mb_2()
+                    .p_3()
+                    .rounded_md()
+                    .bg(palette.surface_alt)
+                    .border_1()
+                    .border_color(palette.border)
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.select_page(Page::About, cx)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(icon(ICON_REFRESH_CW, palette.accent, 13.0))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .font_medium()
+                                            .text_color(palette.text)
+                                            .child(
+                                                t!(
+                                                    "update.sidebar_downloading",
+                                                    version = version.as_str()
+                                                )
+                                                .into_owned(),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .font_semibold()
+                                    .text_color(palette.accent)
+                                    .child(format!("{percent}%")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .mt_2()
+                            .w_full()
+                            .h(px(6.0))
+                            .rounded_full()
+                            .bg(palette.border)
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(fraction))
+                                    .rounded_full()
+                                    .bg(palette.accent),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .mt_1()
+                            .text_size(px(11.0))
+                            .text_color(palette.muted)
+                            .child(bytes_text),
+                    )
+                    .into_any_element(),
+            )
+        }
+        UpdateDownloadState::ReadyToInstall { version, .. } => Some(
+            div()
+                .id("sidebar-update-ready")
+                .mx_3()
+                .mb_2()
+                .p_3()
+                .rounded_md()
+                .bg(palette.accent_soft)
+                .border_1()
+                .border_color(palette.accent)
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.open_update_install_prompt(cx)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(icon(ICON_REFRESH_CW, palette.accent, 13.0))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(palette.accent)
+                                .child(
+                                    t!("update.sidebar_ready", version = version.as_str())
+                                        .into_owned(),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .mt_1()
+                        .text_size(px(11.0))
+                        .text_color(palette.text)
+                        .child(tr("update.sidebar_click_install")),
+                )
+                .into_any_element(),
+        ),
+        UpdateDownloadState::Failed { version, .. } => Some(
+            div()
+                .id("sidebar-update-failed")
+                .mx_3()
+                .mb_2()
+                .p_3()
+                .rounded_md()
+                .bg(palette.surface_alt)
+                .border_1()
+                .border_color(palette.border)
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.select_page(Page::About, cx)))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_medium()
+                        .text_color(rgb(0xd15b5b))
+                        .child(
+                            t!("update.sidebar_failed", version = version.as_str()).into_owned(),
+                        ),
+                )
+                .child(
+                    div()
+                        .mt_1()
+                        .text_size(px(11.0))
+                        .text_color(palette.muted)
+                        .child(tr("update.sidebar_click_retry")),
+                )
+                .into_any_element(),
+        ),
+    }
 }
 
 fn sidebar_runtime(app: &PureClash, palette: Palette, cx: &mut Context<PureClash>) -> AnyElement {

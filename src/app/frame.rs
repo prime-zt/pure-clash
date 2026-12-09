@@ -553,11 +553,10 @@ fn linux_window_button(
         .into_any_element()
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn linux_window_resize_edges_cover_corners_and_sides() {
         let window_size = size(px(1100.0), px(720.0));
@@ -602,7 +601,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn linux_window_resize_edges_respect_tiling() {
         let window_size = size(px(1100.0), px(720.0));

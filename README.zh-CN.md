@@ -4,142 +4,82 @@
   <img src="assets/icons/app.svg" width="88" alt="Pure Clash 图标" />
   <h1>Pure Clash</h1>
   <p>使用 Rust 和 Zed GPUI 构建的轻量原生 Mihomo 桌面客户端</p>
+  <p>
+    <a href="https://linux.do" alt="LINUX DO">
+      <img src="https://img.shields.io/badge/LINUX-DO-FFB003.svg?logo=data:image/svg%2bxml;base64,DQo8c3ZnIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgd2lkdGg9IjEwMCIgaGVpZ2h0PSIxMDAiPjxwYXRoIGQ9Ik00Ni44Mi0uMDU1aDYuMjVxMjMuOTY5IDIuMDYyIDM4IDIxLjQyNmM1LjI1OCA3LjY3NiA4LjIxNSAxNi4xNTYgOC44NzUgMjUuNDV2Ni4yNXEtMi4wNjQgMjMuOTY4LTIxLjQzIDM4LTExLjUxMiA3Ljg4NS0yNS40NDUgOC44NzRoLTYuMjVxLTIzLjk3LTIuMDY0LTM4LjAwNC0yMS40M1EuOTcxIDY3LjA1Ni0uMDU0IDUzLjE4di02LjQ3M0MxLjM2MiAzMC43ODEgOC41MDMgMTguMTQ4IDIxLjM3IDguODE3IDI5LjA0NyAzLjU2MiAzNy41MjcuNjA0IDQ2LjgyMS0uMDU2IiBzdHlsZT0ic3Ryb2tlOm5vbmU7ZmlsbC1ydWxlOmV2ZW5vZGQ7ZmlsbDojZWNlY2VjO2ZpbGwtb3BhY2l0eToxIi8+PHBhdGggZD0iTTQ3LjI2NiAyLjk1N3EyMi41My0uNjUgMzcuNzc3IDE1LjczOGE0OS43IDQ5LjcgMCAwIDEgNi44NjcgMTAuMTU3cS00MS45NjQuMjIyLTgzLjkzIDAgOS43NS0xOC42MTYgMzAuMDI0LTI0LjM4N2E2MSA2MSAwIDAgMSA5LjI2Mi0xLjUwOCIgc3R5bGU9InN0cm9rZTpub25lO2ZpbGwtcnVsZTpldmVub2RkO2ZpbGw6IzE5MTkxOTtmaWxsLW9wYWNpdHk6MSIvPjxwYXRoIGQ9Ik03Ljk4IDcwLjkyNmMyNy45NzctLjAzNSA1NS45NTQgMCA4My45My4xMTNRODMuNDI2IDg3LjQ3MyA2Ni4xMyA5NC4wODZxLTE4LjgxIDYuNTQ0LTM2LjgzMi0xLjg5OC0xNC4yMDMtNy4wOS0yMS4zMTctMjEuMjYyIiBzdHlsZT0ic3Ryb2tlOm5vbmU7ZmlsbC1ydWxlOmV2ZW5vZGQ7ZmlsbDojZjlhZjAwO2ZpbGwtb3BhY2l0eToxIi8+PC9zdmc+" />
+    </a>
+  </p>
 </div>
 
-Pure Clash 通过简洁、快速的原生界面管理配置订阅、代理分组、连接和实时流量，并管理独立运行的 [Mihomo](https://github.com/MetaCubeX/mihomo) 内核，不在 Rust 中重新实现代理协议或规则引擎。
-
-目前支持 Windows x64 和 Linux x64（Wayland / X11）；macOS 仅预留目录和资源边界，尚未实现完整支持。
+面向 [Mihomo](https://github.com/MetaCubeX/mihomo) 的简洁、快速原生桌面客户端，用于低开销管理订阅配置、代理节点、活跃连接与实时流量。
 
 ## 界面预览
 
 | 浅色主题 | 深色主题 |
-| --- | --- |
+| :---: | :---: |
 | ![浅色主题概览](docs/images/overview-light.png) | ![深色主题概览](docs/images/overview-dark.png) |
+| ![浅色主题托盘悬浮卡片](docs/images/tray-popover-light.png) | ![深色主题托盘悬浮卡片](docs/images/tray-popover-dark.png) |
 
 ## 功能
 
-- **内核生命周期**：启动前使用同一版本内核的 `-t` 校验配置；Windows 使用 Job Object、Linux 使用 `PR_SET_PDEATHSIG` 守护子进程，主进程退出时回收内核；支持手动启停，通过托盘退出时完整清理。
-- **配置与订阅**：提供仅含 DIRECT 的内置默认配置，支持 URL 订阅和原生文件选择器导入本地 YAML；所有来源均通过结构预检和内核 `-t` 校验后，再原子保存并激活。
-- **离线 Geo 数据库**：安装包包含 `GeoSite.dat`、`GeoIP.dat` 和 `Country.mmdb`，可在不联网时从随包资源恢复，也可在设置页手动更新。
-- **代理分组与测速**：按分组展示订阅节点，通过 controller 实时切换规则、全局和直连模式；支持单节点和整组测速，按延迟区间显示不同颜色。
-- **连接与实时流量**：每秒通过 controller 获取连接快照，展示进程、目标、代理链、规则及每条连接的上传和下载流量；支持关闭单条或全部连接，概览页显示实时网速和活跃连接。
-- **自定义入站监听**：支持在默认混合端口之外配置多个 `http`、`socks`、`mixed` 监听，每个监听可独立指定路由模式（跟随全局、规则、全局、直连），保存后通过 `-t` 校验并自动重载内核与系统代理。
-- **系统代理**：Windows 写入当前用户的 Internet Settings，并通过 WinINet 通知系统；Linux 通过 `gsettings` 支持 GNOME/Cinnamon 会话，并通过 `kwriteconfig`/`kioslaverc` 自动兼容 KDE Plasma（5/6），支持按自定义监听独立分发 HTTP 与 SOCKS 端口。开启前原子保存用户原有设置，在关闭代理、停止内核或崩溃恢复时还原。
-- **TUN 模式**：Windows 通过 UAC 提权启动内核，并使用随包提供的 wintun；Linux 参考 Clash Verge Rev 的服务模型，首次通过 `pkexec` 安装 root systemd 服务，之后通过按 UID 限制的 IPC 启停，无需重复输入密码；TUN 未生效时自动回退。
-- **桌面集成**：托盘图标及多语言实时状态、单实例锁、关闭窗口后驻留托盘、深浅色主题、中英文界面。
-- **低内存占用**：桌面客户端自身的内存占用通常低于 30 MB，不含 Mihomo 内核。
+- **配置与订阅**：内置仅直连默认配置，支持 URL 订阅、定时自动更新、本地 YAML 导入、排序与编辑。
+- **代理与测速**：按分组选择节点，实时切换规则 / 全局 / 直连模式，记住已选模式与节点，支持单节点与整组延迟测试。
+- **连接与流量**：查看活跃连接的进程、目标、代理链、规则与实时流量，支持断开单条或全部连接，概览页展示实时网速。
+- **系统代理与 TUN**：独立控制本机系统代理与 TUN 模式，支持选择 TUN 协议栈（`mips`、`mixed`、`system`、`gvisor`），关闭或退出时自动还原原有代理设置。
+- **自定义入站监听**：在默认混合端口外添加多个 `http`、`socks`、`mixed` 端口，支持为每个监听单独设置路由模式及仅本地（`127.0.0.1`）或局域网（`0.0.0.0`）访问。
+- **离线 Geo 数据库**：内置 `GeoSite.dat`、`GeoIP.dat` 和 `Country.mmdb`，开箱即用，支持在设置页一键更新。
+- **应用内更新**：自动检测新版本、折叠展示各版本更新说明，支持应用内下载与一键安装。
+- **桌面集成**：系统托盘（Windows 支持鼠标悬浮实时网速与模式切换卡片）、登录自启、关闭驻留托盘、单实例、深浅色主题与中英文界面。
+- **轻量低占用**：原生 Rust / GPUI 客户端，不含 Mihomo 内核时内存占用通常低于 30 MB。
 
-## 页面
+## 支持情况
 
-提供五个主要页面和关于页：概览（统计卡片、当前出站、运行状态、最近连接）、代理（分组、节点选择、测速）、连接（实时列表）、配置（订阅管理）、设置（内核与系统集成、语言和主题）。标题栏显示与系统代理和 TUN 开关同步的状态徽标。
+当前正式支持并已完成实机验证的环境：**Windows 10 (x64)**、**Windows 11 (x64)** 与 **Linux GNOME (x64)**。
 
-## 平台支持
-
-| 能力 | Windows x64 | Linux x64 | macOS |
+| 系统 / 桌面 | 支持状态 | 发行包 | 说明 |
 | --- | --- | --- | --- |
-| 内核启停与守护 | ✅ | ✅ | 已预留 |
-| 配置与代理控制 | ✅ | ✅ | 已预留 |
-| 连接与实时流量 | ✅ | ✅ | 已预留 |
-| 系统代理 | ✅ | ✅ GNOME/Cinnamon/KDE | 未实现 |
-| TUN 模式 | ✅ UAC + wintun | ✅ polkit + root 服务 | 未实现 |
-| 托盘 | ✅ | ✅ SNI（GNOME 需要 AppIndicator 扩展） | 未实现 |
-| 单实例 | ✅ | ✅ | 未实现 |
-| 安装包 | ✅ NSIS 当前用户安装 / 便携 ZIP | ✅ deb / rpm / AppImage | 未实现 |
+| Windows 10 (x64) | ✅ 支持（已实测） | NSIS 安装包 / 便携 ZIP | 全功能支持，含托盘悬浮流量卡片 |
+| Windows 11 (x64) | ✅ 支持（已实测） | NSIS 安装包 / 便携 ZIP | 全功能支持，含托盘悬浮流量卡片 |
+| Linux GNOME (x64) | ✅ 支持（已实测） | `.deb` / `.rpm` / `AppImage` | 支持 Wayland / X11（已在 Fedora 44 实测）；托盘需安装 AppIndicator 扩展 |
+| 其他 Linux 桌面 (x64) | 🟡 部分支持（未实测） | `.deb` / `.rpm` / `AppImage` | 已适配 Cinnamon / KDE Plasma 系统代理，欢迎反馈使用情况 |
+| macOS | ❌ 暂不支持 | — | 尚未实现 |
 
-Linux 使用 XDG 目录（`~/.config/pure-clash`、`~/.local/share/pure-clash`）；Wayland 使用包含圆角、阴影和缩放边缘的客户端窗口装饰，X11 回退为系统窗口装饰。
+### 平台功能对照
 
-## 已测试环境
+| 能力 | Windows 10 / 11 (x64) | Linux GNOME (x64) |
+| --- | --- | --- |
+| 内核、配置、代理、连接与流量 | ✅ | ✅ |
+| 系统代理与 TUN 模式 | ✅ | ✅ |
+| 系统托盘 | ✅ 支持悬浮流量卡片 | ✅ SNI（需 AppIndicator 扩展） |
+| 登录自启与单实例 | ✅ | ✅ |
+| 应用内更新 | ✅ NSIS / 便携 ZIP | ✅ AppImage / `.deb` / `.rpm` |
 
-目前已在以下环境完成实机验证，欢迎反馈其他环境的使用情况：
+## 下载与安装
 
-- Windows 11 x64
-- Windows 10 x64
-- Fedora 44 x64（Wayland / GNOME）
+前往 [GitHub Releases](https://github.com/prime-zt/pure-clash/releases) 下载对应安装包。所有发行包均已内置 Mihomo 内核与离线 Geo 数据库，开箱即用。
 
-## 快速开始
+- **Windows 安装版（`*-setup.exe`）**：当前用户安装，无需管理员权限。
+- **Windows 便携版（`*-portable.zip`）**：解压到任意可写目录运行 `pure-clash.exe`，配置与数据保存在同目录中。
+- **Linux（`.deb` / `.rpm`）**：使用系统包管理器安装。
+- **Linux（`AppImage`）**：赋予可执行权限（`chmod +x`）后直接运行。
 
-### 环境要求
+## 开发与贡献
 
-- Windows 10/11 x64：Rust stable + MSVC 工具链。
-- Linux x64：Rust stable，Wayland/X11 会话；TUN 需要 `pkexec` 和 polkit 认证代理。
-- Windows 打包需要 PowerShell 7；仅构建 Windows 安装器时需要 NSIS 3.x，便携 ZIP 不需要。
+源码运行需要 Rust stable 环境（直接执行 `cargo run` 即可启动）。打包方式、架构设计、安全说明与贡献规范请查看：
 
-### 构建与运行
-
-```bash
-cargo run
-```
-
-锁定版本的内核随源码提交：Windows 为 `kernel/<version>/pc-mihomo.exe`，Linux 为 `kernel/<version>/pc-mihomo`，克隆后即可启动真实内核。macOS 二进制未入库，需要按 `kernel/<version>/manifest.json` 中 `targets.macos-*` 的地址下载，并校验 SHA-256。
-
-首次启动时，程序会在当前平台对应的目录中初始化配置和数据，包括仅含 DIRECT 的默认配置、随机生成的 controller secret，以及经过离线校验的随包 Geo 数据库副本。
-
-### 打包与发布
-
-```powershell
-pwsh -NoLogo -NoProfile -File .\packaging\windows\build-installer.ps1
-```
-
-输出为 `dist\pure-clash-<version>-windows-x64-setup.exe`，默认安装到当前用户的 `%LOCALAPPDATA%\Programs\Pure Clash`，安装过程无需管理员权限。
-
-仅构建 Windows 便携包时，执行以下命令（需要 PowerShell 7，无需 NSIS）：
-
-```powershell
-pwsh -NoLogo -NoProfile -File .\packaging\windows\build-installer.ps1 -PackageFormat Portable
-```
-
-输出为 `dist\pure-clash-<version>-windows-x64-portable.zip`。解压到可写目录后，运行 `pure-clash\pure-clash.exe`。配置、数据和日志会在可执行文件旁创建，迁移时移动整个文件夹即可保留。ZIP 不包含个人配置。使用 `-PackageFormat All` 可在一次构建中生成安装器和便携包。
-
-推送 `v*` 标签后，GitHub Actions 会自动构建 Linux deb / rpm / AppImage，以及 Windows NSIS 安装器和便携 ZIP，并发布到 [Releases](https://github.com/prime-zt/pure-clash/releases)。标签版本必须与 Cargo 包版本一致。deb/rpm 安装到 `/opt/pure-clash`，并创建 `/usr/bin/pure-clash` 符号链接；AppImage 可直接运行。所有发行包均包含内核、Geo 数据库、清单和许可证文件。
-
-### 开发检查
-
-```bash
-cargo fmt --check
-cargo check
-cargo test
-cargo build --release
-```
-
-GPUI 尚未达到 1.0；本项目固定使用 Zed `v1.17.2` 对应的提交 `c8e44cfa7bda9b2e22c8d6934d78969352e7f61a`。升级前请核对目标版本的官方示例和变更记录。
-
-## 内核供应链
-
-随包 Mihomo 内核使用固定版本：`kernel/<version>/manifest.json` 记录版本、许可证和源码地址，`targets` 按构建目标记录下载地址、大小和 SHA-256。构建脚本和安装器会检查文件是否存在并验证哈希，程序不会自动跟随 GitHub latest。内核重命名为 `pc-mihomo`，避免与其他代理客户端的进程重名。
-
-Geo 数据快照通过 `geodata/manifest.json` 独立锁定到 MetaCubeX 官方规则数据仓库的某个提交。构建和打包时校验全部三个数据文件；设置页以支持回滚的完整快照更新它们，订阅校验期间不会隐式下载。
-
-## 安全模型
-
-- controller 仅监听 `127.0.0.1`，每次安装生成高强度随机 secret，且不写入日志。
-- 日志与诊断信息对订阅 URL、凭据和 controller secret 进行脱敏；原始校验错误仅向当前用户展示。
-- Linux TUN 服务以 root 运行固定版本的内核副本，将配置原子写入受保护目录并重新校验；拒绝未开启 TUN、监听范围超出回环地址或资源路径越界的配置包。
-- 修改系统代理前先原子保存原有状态，异常退出后在下次启动时恢复。
-
-完整设计见[技术设计文档](docs/pure-clash-architecture.md)（英文）。
-
-## 后续计划
-
-- 规则页及日志、内存监控（controller `/rules`、`/logs`、`/memory`）。
-- Linux 凭据存储，以及除 GNOME/Cinnamon/KDE 外的更多桌面环境系统代理支持。
-- 完整 macOS 支持，包括内核守护、窗口行为和 TUN 权限边界。
-- 代码签名和更新渠道。
-
-## 参与贡献
-
-本项目包含大量 AI 辅助编程（vibe coding）的成果，并通过 [AGENTS.md](AGENTS.md) 维护 AI 编程代理的工作约定。欢迎通过 vibe coding 提交 Issue 和 PR，请遵循[贡献指南](CONTRIBUTING.md)中的代码约定和验证步骤。上述两份文档默认使用英文。
+- [架构与安全设计文档](docs/pure-clash-architecture.md)（英文）
+- [贡献指南](CONTRIBUTING.md)（英文）
+- [AI 协作约定](AGENTS.md)（英文，欢迎通过 vibe coding 提交 Issue 与 PR）
 
 ## 致谢
 
-- [Zed](https://github.com/zed-industries/zed) 与 GPUI：提供界面框架，客户端窗口装饰参考 Zed 官方示例。
-- [Mihomo](https://github.com/MetaCubeX/mihomo)（MetaCubeX）：负责全部网络转发的代理内核。
-- [Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev)：Linux TUN 服务模型和配置模板的参考。
-- [rust-i18n](https://github.com/longbridge/rust-i18n)、[ksni](https://github.com/frostwind/ksni)、[tray-icon](https://github.com/tauri-apps/tray-icon) 及其他优秀的开源库。
+- [Zed](https://github.com/zed-industries/zed) / GPUI：原生界面框架
+- [Mihomo](https://github.com/MetaCubeX/mihomo)（MetaCubeX）：代理内核
+- [Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev)：Linux TUN 与配置参考
+- [rust-i18n](https://github.com/longbridge/rust-i18n)、[ksni](https://github.com/frostwind/ksni)、[tray-icon](https://github.com/tauri-apps/tray-icon) 及其他开源项目
 
 ## 许可证
 
 本项目采用 [GPL-3.0](LICENSE) 许可证。
 
-随包 Mihomo 内核是未经修改的上游 GPL-3.0 二进制。完整许可证 `LICENSE` 和第三方声明 `NOTICE.md` 位于 `kernel/<version>/`，`manifest.json` 记录对应的源码地址，安装器会将这些文件与内核一同分发。随包 MetaCubeX 规则数据同样采用 GPL-3.0，其固定版本来源、许可证和声明位于 `geodata/`。
-
-Pure Clash 与 MetaCubeX 无隶属关系，也不代表上游项目的官方认可。项目名称避免使用上游保留的 `mihomo` 字样。
+随包分发的 Mihomo 内核与 MetaCubeX 规则数据均为未经修改的上游 GPL-3.0 产物，并附带原始许可证与声明文件。Pure Clash 与 MetaCubeX 无隶属关系，也不代表上游项目的官方认可。

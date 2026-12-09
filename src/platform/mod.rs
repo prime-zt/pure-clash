@@ -70,8 +70,8 @@ pub(crate) use tray::{SystemTray, TrayAction};
 pub(crate) use linux::{apply_ui_font, configure_fonts, show_main_window};
 #[cfg(target_os = "windows")]
 pub(crate) use windows::{
-    compute_tray_popover_placement, cursor_in_popover_or_tray, position_popup_window,
-    show_main_window,
+    compute_tray_popover_placement, cursor_in_popover_or_tray, cursor_in_tray_rect,
+    position_popup_window, show_main_window,
 };
 
 #[cfg(not(target_os = "linux"))]
@@ -95,7 +95,7 @@ pub(crate) use linux::{
 };
 #[cfg(target_os = "windows")]
 pub(crate) use windows::{
-    ElevatedProcess, capture_system_proxy, launch_elevated, restore_system_proxy, set_system_proxy,
+    ElevatedProcess, capture_system_proxy, launch_elevated, restore_system_proxy,
 };
 #[cfg(target_os = "windows")]
 pub(crate) fn set_system_proxy_endpoints(
@@ -103,6 +103,68 @@ pub(crate) fn set_system_proxy_endpoints(
     _socks_server: Option<&str>,
 ) -> anyhow::Result<()> {
     windows::set_system_proxy(http_server)
+}
+
+/// 当前运行环境支持的应用内更新包类型；未知或源码自编译环境返回 `None`，退回浏览器手动下载。
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpdatePackageKind {
+    WindowsNsis,
+    WindowsPortable,
+    LinuxAppImage,
+    LinuxDeb,
+    LinuxRpm,
+}
+
+impl UpdatePackageKind {
+    /// 与 `.github/workflows/release.yml` 产物命名严格对应的文件名后缀。
+    pub(crate) fn asset_suffix(self) -> &'static str {
+        match self {
+            Self::WindowsNsis => "-windows-x64-setup.exe",
+            Self::WindowsPortable => "-windows-x64-portable.zip",
+            Self::LinuxAppImage => "-x86_64.AppImage",
+            Self::LinuxDeb => "_amd64.deb",
+            Self::LinuxRpm => ".x86_64.rpm",
+        }
+    }
+
+    /// 触发安装时是否需要系统管理员授权（Linux deb/rpm 需经 pkexec）。
+    pub(crate) fn requires_elevation(self) -> bool {
+        matches!(self, Self::LinuxDeb | Self::LinuxRpm)
+    }
+}
+
+/// 返回当前运行环境支持的应用内更新包类型。
+pub(crate) fn update_package_kind() -> Option<UpdatePackageKind> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::detect_update_package_kind()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::detect_update_package_kind()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+/// 启动平台对应的静默/受控更新安装程序（Windows NSIS/Portable、Linux AppImage/deb/rpm）。
+pub(crate) fn launch_update_installer(installer_path: &Path, log_dir: &Path) -> anyhow::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::launch_update(installer_path, log_dir)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::launch_update(installer_path, log_dir)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        let _ = (installer_path, log_dir);
+        anyhow::bail!("当前平台暂不支持自动安装更新，请前往 GitHub Releases 下载安装包")
+    }
 }
 
 /// Linux 使用与 Clash Verge Rev 一致的双栈 fake-IP；Windows 维持已有的

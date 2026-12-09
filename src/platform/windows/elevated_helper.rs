@@ -19,7 +19,7 @@ use windows_sys::Win32::{
         Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW},
         Threading::{
             CreateEventW, INFINITE, OpenEventW, OpenProcess, PROCESS_SYNCHRONIZE, SetEvent,
-            TerminateProcess, WaitForMultipleObjects,
+            TerminateProcess, WaitForMultipleObjects, WaitForSingleObject,
         },
     },
 };
@@ -64,7 +64,25 @@ pub(crate) fn run_if_requested() -> Option<i32> {
                 if !is_valid_stop_event_name(stop_event_name) {
                     bail!("提权助手停止事件名不符合受控格式");
                 }
-                Some(open_lifecycle_signals(parent_pid, stop_event_name)?)
+                match open_lifecycle_signals(parent_pid, stop_event_name) {
+                    Ok(signals) => Some(signals),
+                    // 非管理员账户经 OTS UAC 切换到其他管理员账号提权时，可能因跨用户 SID
+                    // 导致无法打开原用户命名事件/进程同步句柄；降级告警而不阻断 TUN 启动。
+                    Err(error)
+                        if error.downcast_ref::<std::io::Error>().is_some_and(|io| {
+                            io.kind() == std::io::ErrorKind::PermissionDenied
+                        }) =>
+                    {
+                        write(
+                            &writer,
+                            &format!(
+                                "无法附着主进程生命周期信号（可能为跨账号 OTS UAC），降级继续启动：{error:#}"
+                            ),
+                        );
+                        None
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             _ => bail!("提权助手参数数量无效"),
         };
@@ -203,6 +221,22 @@ fn capture_kernel(command: Command, writer: Option<Arc<TunLogWriter>>) -> Result
     capture_kernel_with_signals(command, writer, None)
 }
 
+/// 监视线程 RAII 守护：无论函数正常返回还是中途 `?` 早退，都先唤醒并 join 监视线程，
+/// 确保 `child` 句柄在监视线程运行期间始终有效，杜绝句柄释放后使用。
+struct WatcherGuard {
+    done_event: OwnedHandle,
+    join: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for WatcherGuard {
+    fn drop(&mut self) {
+        unsafe { SetEvent(self.done_event.as_raw_handle() as HANDLE) };
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
 /// 助手持有子进程守护直到退出，并排空两条输出管道；日志失败仍持续读取。
 /// 传入父进程与停止事件句柄后，任一信号触发都会在同高权限下立即终止子内核。
 fn capture_kernel_with_signals(
@@ -210,6 +244,13 @@ fn capture_kernel_with_signals(
     writer: Option<Arc<TunLogWriter>>,
     signals: Option<(OwnedHandle, OwnedHandle)>,
 ) -> Result<i32> {
+    if let Some((_, stop)) = signals.as_ref()
+        && unsafe { WaitForSingleObject(stop.as_raw_handle() as HANDLE, 0) } == WAIT_OBJECT_0
+    {
+        write(&writer, "拉起内核前已收到主进程停止信号，跳过启动");
+        return Ok(0);
+    }
+
     let mut guard = KernelProcessGuard::new()?;
     KernelProcessGuard::prepare_command(&mut command);
     let started = std::time::Instant::now();
@@ -232,8 +273,7 @@ fn capture_kernel_with_signals(
         ),
     );
 
-    // 监听线程在 child.wait() 返回后立刻经 done_event 唤醒并 join，
-    // 保证 child 句柄在整个监听期间保持有效。
+    // 声明顺序在 `child` 之后：Rust 按逆序析构，保证无论哪条 `?` 路径返回都先停监视线程再关 child 句柄。
     let watcher = if let Some((parent, stop)) = signals {
         let done_raw = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
         if done_raw.is_null() {
@@ -266,7 +306,10 @@ fn capture_kernel_with_signals(
                 }
             })
             .context("无法创建提权助手守护线程")?;
-        Some((done_event, join))
+        Some(WatcherGuard {
+            done_event,
+            join: Some(join),
+        })
     } else {
         None
     };
@@ -276,10 +319,9 @@ fn capture_kernel_with_signals(
     let out = pump(stdout, "stdout", writer.clone())?;
     let err = pump(stderr, "stderr", writer.clone())?;
     let status = child.wait().context("等待提权内核退出失败")?;
-    if let Some((done_event, join)) = watcher {
-        unsafe { SetEvent(done_event.as_raw_handle() as HANDLE) };
-        let _ = join.join();
-    }
+    drop(watcher);
+    // 先释放 Job Object 结束可能继承管道句柄的孙进程，确保日志泵线程立即读到 EOF。
+    drop(guard);
     let _ = out.join();
     let _ = err.join();
     write(

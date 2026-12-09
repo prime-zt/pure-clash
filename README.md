@@ -11,140 +11,75 @@ English | [简体中文](README.zh-CN.md)
   </p>
 </div>
 
-Pure Clash manages configuration subscriptions, proxy groups, connections and live traffic through a clean, fast native interface, and safely controls a standalone [Mihomo](https://github.com/MetaCubeX/mihomo) kernel — it does not reimplement proxy protocols or the rule engine in Rust.
-
-Currently available for Windows x64 and Linux x64 (Wayland / X11); macOS keeps directory and resource boundaries reserved but is not yet implemented.
+A clean, fast native desktop client for [Mihomo](https://github.com/MetaCubeX/mihomo), designed for managing subscriptions, proxies, connections, and live traffic with minimal resource usage.
 
 ## Preview
 
 | Light theme | Dark theme |
-| --- | --- |
+| :---: | :---: |
 | ![Overview in light theme](docs/images/overview-light.png) | ![Overview in dark theme](docs/images/overview-dark.png) |
+| ![Tray hover card in light theme](docs/images/tray-popover-light.png) | ![Tray hover card in dark theme](docs/images/tray-popover-dark.png) |
 
 ## Features
 
-- **Kernel lifecycle** — configuration is validated with the same kernel build via `-t` before launch; child processes are guarded by a Job Object (Windows) or `PR_SET_PDEATHSIG` (Linux) so the kernel is reaped when the main process dies; manual start/stop plus full cleanup on tray quit
-- **Profiles and subscriptions** — a built-in default profile (DIRECT-only), URL subscriptions, and local YAML imports through the native file picker; every source passes structural pre-check and kernel `-t` validation before atomic storage and activation
-- **Offline Geo databases** — `GeoSite.dat`, `GeoIP.dat`, and `Country.mmdb` ship with every package, are restored locally without network access, and can be updated explicitly from Settings
-- **Proxy groups and latency tests** — subscription nodes rendered per group, rule/global/direct mode switched live through the controller; per-node and per-group delay tests with threshold-based coloring
-- **Connections and live traffic** — a per-second controller snapshot poll showing process, target, chain, rule and per-connection up/down bytes; close a single connection or all of them; the overview shows live speed and active connections
-- **Custom inbound listeners** — configure additional `http`, `socks`, and `mixed` listeners alongside the default mixed port, each with an independent routing mode (`follow`, `rule`, `global`, `direct`), validated via `-t` and automatically reloaded on save
-- **System proxy** — Windows writes the current user's Internet Settings and broadcasts via WinINet; Linux supports GNOME/Cinnamon sessions through `gsettings` and KDE Plasma (5/6) through `kwriteconfig`/`kioslaverc` with independent HTTP and SOCKS endpoints. The user's original settings are saved atomically before enabling and restored on disable, core stop or crash recovery
-- **TUN mode** — Windows elevates only the kernel via UAC and uses the bundled wintun; Linux follows the Clash Verge Rev service model: a one-time `pkexec` installs a root systemd service, afterwards start/stop goes through a UID-restricted IPC and never asks for the password again; TUN automatically reverts when it does not take effect
-- **Desktop integration** — tray icon with live multi-language status, single-instance lock, close-to-tray, dark/light themes and a Chinese/English interface
-- **Minimal memory footprint** — the desktop client itself typically stays under 30 MB of memory (excluding the Mihomo kernel)
+- **Profiles & subscriptions** — Built-in DIRECT default profile, URL subscriptions with scheduled auto-updates, local YAML import, custom ordering, and editing
+- **Proxies & latency testing** — Grouped proxy selection, live Rule / Global / Direct switching, remembered mode and node choices, and per-node or per-group delay tests
+- **Connections & traffic** — Live connection list with process, destination, proxy chain, rule, and traffic; close single or all connections; real-time speed overview
+- **System proxy & TUN** — Independent system proxy and TUN switches, selectable TUN stacks (`mips`, `mixed`, `system`, `gvisor`), and automatic restoration of original proxy settings
+- **Custom inbound listeners** — Extra `http`, `socks`, and `mixed` ports with independent routing modes and local-only (`127.0.0.1`) or LAN (`0.0.0.0`) access
+- **Offline Geo databases** — Bundled `GeoSite.dat`, `GeoIP.dat`, and `Country.mmdb` ready offline, with one-click updates in Settings
+- **In-app updates** — Automatic update checks, collapsible release notes for newer versions, and in-app download & installation
+- **Desktop integration** — System tray (with a live traffic & mode-switch hover card on Windows), launch at login, close to tray, single instance, light/dark themes, and Chinese/English UI
+- **Lightweight** — Native Rust/GPUI client typically using under 30 MB of RAM (excluding the Mihomo kernel)
 
-## Pages
+## Support
 
-Five primary pages plus an About page: Overview (stat cards, current outbound, runtime status, recent connections), Proxies (groups, node selection, delay tests), Connections (live list), Profiles (subscription management), Settings (kernel and system integration, language and theme). The titlebar carries pills mirroring the system proxy and TUN switches.
+Officially supported and verified environments: **Windows 10 (x64)**, **Windows 11 (x64)**, and **Linux GNOME (x64)**.
 
-## Platform support
-
-| Capability | Windows x64 | Linux x64 | macOS |
+| Platform / Desktop | Status | Packages | Notes |
 | --- | --- | --- | --- |
-| Kernel start/stop and guarding | ✅ | ✅ | Reserved |
-| Profiles and proxy control | ✅ | ✅ | Reserved |
-| Connections and live traffic | ✅ | ✅ | Reserved |
-| System proxy | ✅ | ✅ GNOME/Cinnamon/KDE | Not implemented |
-| TUN mode | ✅ UAC + wintun | ✅ polkit + root service | Not implemented |
-| Tray | ✅ | ✅ SNI (AppIndicator extension needed on GNOME) | Not implemented |
-| Single instance | ✅ | ✅ | Not implemented |
-| Packages | ✅ NSIS per-user / portable ZIP | ✅ deb / rpm / AppImage | Not implemented |
+| Windows 10 (x64) | ✅ Supported & tested | NSIS installer / Portable ZIP | Full support, including the tray hover traffic card |
+| Windows 11 (x64) | ✅ Supported & tested | NSIS installer / Portable ZIP | Full support, including the tray hover traffic card |
+| Linux GNOME (x64) | ✅ Supported & tested | `.deb` / `.rpm` / `AppImage` | Wayland & X11 (tested on Fedora 44); tray requires an AppIndicator extension |
+| Other Linux desktops (x64) | 🟡 Partial (untested) | `.deb` / `.rpm` / `AppImage` | System proxy adapted for Cinnamon / KDE Plasma; feedback is welcome |
+| macOS | ❌ Not supported | — | Not yet implemented |
 
-Linux uses XDG directories (`~/.config/pure-clash`, `~/.local/share/pure-clash`); Wayland gets client-side decorations with rounded corners, shadow and resize edges, and X11 falls back to system decorations.
+### Feature matrix
 
-## Tested environments
+| Capability | Windows 10 / 11 (x64) | Linux GNOME (x64) |
+| --- | --- | --- |
+| Core, profiles, proxies, connections & traffic | ✅ | ✅ |
+| System proxy & TUN mode | ✅ | ✅ |
+| System tray | ✅ With hover traffic card | ✅ SNI (AppIndicator extension required) |
+| Launch at login & single instance | ✅ | ✅ |
+| In-app updates | ✅ NSIS / Portable ZIP | ✅ AppImage / `.deb` / `.rpm` |
 
-Actual verification has been completed in the following environments so far. Feedback is welcome
+## Download & Install
 
-- Windows 11 x64
-- Windows 10 x64
-- Fedora 44 x64 (Wayland / GNOME)
+Download the latest release from [GitHub Releases](https://github.com/prime-zt/pure-clash/releases). Every package bundles the Mihomo kernel and offline Geo databases, ready to use out of the box.
 
-## Getting started
+- **Windows installer (`*-setup.exe`)** — Per-user installation, no administrator rights required
+- **Windows portable (`*-portable.zip`)** — Extract to any writable folder and run `pure-clash.exe`; config and data stay in the same folder
+- **Linux (`.deb` / `.rpm`)** — Install with your system package manager
+- **Linux (`AppImage`)** — Make executable (`chmod +x`) and run directly
 
-### Requirements
+## Development & Contributing
 
-- Windows 10/11 x64: Rust stable + MSVC toolchain
-- Linux x64: Rust stable (Wayland/X11 session; TUN needs `pkexec` and a polkit authentication agent)
-- PowerShell 7 for Windows packaging; NSIS 3.x only for the Windows installer (not needed for portable ZIP)
+Requires Rust stable (`cargo run` launches directly with the bundled kernel). For packaging commands, architecture, security details, and contribution rules, see:
 
-### Build and run
-
-```bash
-cargo run
-```
-
-The pinned kernel is committed with the source (`kernel/<version>/pc-mihomo.exe` on Windows, `kernel/<version>/pc-mihomo` on Linux), so a fresh clone can launch the real kernel right away. macOS binaries are not committed; download the release listed in `kernel/<version>/manifest.json` under `targets.macos-*` and verify its SHA-256.
-
-On first launch the app initializes `config/` and `data/` on the current platform, including a DIRECT-only default config, a randomly generated controller secret, and an offline-verified copy of the bundled Geo databases.
-
-### Packages and releases
-
-```powershell
-pwsh -NoLogo -NoProfile -File .\packaging\windows\build-installer.ps1
-```
-
-The output is `dist\pure-clash-<version>-windows-x64-setup.exe`, a per-user installation into `%LOCALAPPDATA%\Programs\Pure Clash` that never asks for administrator rights.
-
-To build only the Windows portable package (PowerShell 7 required; NSIS is not needed):
-
-```powershell
-pwsh -NoLogo -NoProfile -File .\packaging\windows\build-installer.ps1 -PackageFormat Portable
-```
-
-The output is `dist\pure-clash-<version>-windows-x64-portable.zip`. Extract it into a writable directory and run `pure-clash\pure-clash.exe`. Configuration, data, and logs are created alongside the executable; move the whole folder to keep them. Personal configuration is not included in the ZIP. Use `-PackageFormat All` to generate both formats from one build.
-
-Linux deb / rpm / AppImage and the Windows NSIS installer and portable ZIP are built automatically by GitHub Actions when a `v*` tag is pushed, then published to [Releases](https://github.com/prime-zt/pure-clash/releases); the tag version must match the Cargo package version. deb/rpm install into `/opt/pure-clash` and create a `/usr/bin/pure-clash` symlink, the AppImage runs as-is, and every package bundles the kernel, Geo databases, manifests, and license files.
-
-### Development checks
-
-```bash
-cargo fmt --check
-cargo check
-cargo test
-cargo build --release
-```
-
-GPUI is still pre-1.0; this project pins Zed `v1.17.2` commit `c8e44cfa7bda9b2e22c8d6934d78969352e7f61a`. Verify the target version's official examples and changelog before upgrading.
-
-## Kernel supply chain
-
-The bundled Mihomo kernel is version-pinned: `kernel/<version>/manifest.json` records the version, license and source URL, while `targets` keeps the download URL, size and SHA-256 per build target. Build scripts and the installer verify file presence and hashes; the app never blindly follows GitHub latest. The kernel is renamed `pc-mihomo` to avoid colliding with other proxy clients' processes.
-
-The Geo snapshot is pinned independently in `geodata/manifest.json` to one commit of the official MetaCubeX rule-data repository. Build and packaging checks verify all three files; Settings updates them as one rollback-capable snapshot and never performs a hidden download while validating a subscription.
-
-## Security model
-
-- The controller listens on `127.0.0.1` only, with a strong random secret generated per install and never written to logs
-- Subscription URLs, credentials and the controller secret never enter logs or diagnostics; raw validation errors are shown only to the current user
-- The Linux TUN service runs a pinned kernel copy as root, materializes configuration atomically into a protected directory with re-validation, and rejects bundles that do not enable TUN, bind beyond loopback, or escape their paths
-- System proxy state is written to disk atomically before touching system settings, and self-heals on the next launch after any abnormal exit
-
-See the [technical design document](docs/pure-clash-architecture.md) for the full picture.
-
-## Roadmap
-
-- Rules page and log/memory monitoring (controller `/rules`, `/logs`, `/memory`)
-- Linux credential storage and system proxy for additional desktops beyond GNOME/Cinnamon/KDE
-- Full macOS support (kernel guarding, window behavior, TUN boundary)
-- Code signing and an update channel
-
-## Contributing
-
-This project itself contains a large amount of AI vibe coding, and the repository maintains [AGENTS.md](AGENTS.md) as the working agreement for AI coding agents. Vibe-coded issues and PRs are accepted and welcome — just follow the same code conventions and verification steps in the [contribution guide](CONTRIBUTING.md).
+- [Architecture & Security Design](docs/pure-clash-architecture.md)
+- [Contributing Guide](CONTRIBUTING.md)
+- [AI Coding Guidelines](AGENTS.md) — vibe-coded issues and PRs are welcome
 
 ## Acknowledgments
 
-- [Zed](https://github.com/zed-industries/zed) and GPUI — the UI framework; client-side decorations follow Zed's official examples
-- [Mihomo](https://github.com/MetaCubeX/mihomo) (MetaCubeX) — the proxy kernel that handles all traffic forwarding
-- [Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev) — reference for the Linux TUN service model and config templates
-- [rust-i18n](https://github.com/longbridge/rust-i18n), [ksni](https://github.com/frostwind/ksni), [tray-icon](https://github.com/tauri-apps/tray-icon) and other great open-source libraries
+- [Zed](https://github.com/zed-industries/zed) / GPUI — native UI framework
+- [Mihomo](https://github.com/MetaCubeX/mihomo) (MetaCubeX) — proxy kernel
+- [Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev) — Linux TUN and configuration reference
+- [rust-i18n](https://github.com/longbridge/rust-i18n), [ksni](https://github.com/frostwind/ksni), [tray-icon](https://github.com/tauri-apps/tray-icon), and the open-source community
 
 ## License
 
-This project is licensed under [GPL-3.0](LICENSE).
+Licensed under [GPL-3.0](LICENSE).
 
-The bundled Mihomo kernel is an unmodified upstream GPL-3.0 binary: the full license text (`LICENSE`) and third-party notice (`NOTICE.md`) live in `kernel/<version>/`, `manifest.json` records the matching source URL, and the installer ships these files together with the kernel. The bundled MetaCubeX rule data is also GPL-3.0; its pinned source, license, and notice live in `geodata/`.
-
-Pure Clash is not affiliated with MetaCubeX, and nothing here represents official endorsement from the upstream project. The name Pure Clash deliberately avoids the `mihomo` token that the upstream reserves.
+The bundled Mihomo kernel and MetaCubeX rule data are unmodified upstream GPL-3.0 assets distributed alongside their original licenses and notices. Pure Clash is not affiliated with or endorsed by MetaCubeX.

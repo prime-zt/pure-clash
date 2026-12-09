@@ -10,9 +10,10 @@ SERVICE_ROOT=/usr/lib/pure-clash
 SERVICE_STATE=/var/lib/pure-clash-service
 
 if [ "$1" = remove ]; then
-    # prerm 运行时包文件仍存在，内部模式只接受固定路径且要求 root。
+    # prerm 运行时包文件仍存在，内部模式只接受固定路径且要求 root；
+    # 非 systemd/容器环境或服务已异常时不能阻断 apt remove。
     if [ -x "$TARGET" ] && { [ -e "$SERVICE_UNIT" ] || [ -e "$SERVICE_BINARY" ] || [ -e "$SERVICE_ROOT" ] || [ -e "$SERVICE_STATE" ]; }; then
-        "$TARGET" --linux-tun-service-uninstall
+        "$TARGET" --linux-tun-service-uninstall || true
     fi
     if [ -L "$LINK" ] && [ "$(readlink "$LINK")" = "$TARGET" ]; then
         rm -f "$LINK"

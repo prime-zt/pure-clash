@@ -147,7 +147,10 @@ fn ensure_bundled_locked(paths: &AppPaths) -> Result<GeodataInfo> {
     })?;
     let manifest = read_bundled_manifest(paths)?;
     let state = read_completion_state(&paths.mihomo_data_dir);
-    if state_is_complete(&paths.mihomo_data_dir, &state, &manifest.files) {
+    // 随包来源在应用升级带来新快照提交时自动刷新；用户显式更新的官方数据保持不回退。
+    let bundled_up_to_date =
+        state.source != "bundled" || state.source_commit == manifest.source_commit;
+    if bundled_up_to_date && state_is_complete(&paths.mihomo_data_dir, &state, &manifest.files) {
         return Ok(info_from_state(&state));
     }
 
@@ -171,11 +174,15 @@ fn ensure_bundled_locked(paths: &AppPaths) -> Result<GeodataInfo> {
 
 /// 显式更新到 MetaCubeX 官方 release 分支的同一提交快照。
 pub(crate) fn update_from_official(paths: &AppPaths) -> Result<UpdateOutcome> {
-    let _guard = GEODATA_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let current = ensure_bundled_locked(paths)?;
-    let manifest = read_bundled_manifest(paths)?;
+    let (current, manifest) = {
+        let _guard = GEODATA_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = ensure_bundled_locked(paths)?;
+        let manifest = read_bundled_manifest(paths)?;
+        (current, manifest)
+    };
+    // 网络查询与文件下载在锁外执行，避免阻塞主线程的离线配置校验与切换。
     let latest = fetch_release_commit()?;
     if latest == current.revision {
         return Ok(UpdateOutcome::UpToDate(current));
@@ -192,6 +199,9 @@ pub(crate) fn update_from_official(paths: &AppPaths) -> Result<UpdateOutcome> {
         });
     }
     let state = state_for_files("official-update", &latest, &prepared);
+    let _guard = GEODATA_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     commit_files(paths, &prepared, &state)?;
     Ok(UpdateOutcome::Updated(info_from_state(&state)))
 }
@@ -678,6 +688,25 @@ mod tests {
         assert_eq!(
             fs::read(paths.mihomo_data_dir.join("GeoSite.dat")).unwrap(),
             b"bundled-site"
+        );
+
+        // 应用升级携带新版随包快照时，旧的 bundled 状态应自动刷新到新提交。
+        let upgraded_commit = "3".repeat(40);
+        let upgraded_bundled = [
+            ("GeoSite.dat", "geosite.dat", b"bundled-site-v2".as_slice()),
+            ("GeoIP.dat", "geoip.dat", b"bundled-ip-v2".as_slice()),
+            (
+                "Country.mmdb",
+                "country.mmdb",
+                b"bundled-country-v2".as_slice(),
+            ),
+        ];
+        write_test_bundle(&root, &upgraded_commit, &upgraded_bundled);
+        let upgraded = ensure_bundled(&paths).expect("随包版本升级后应自动刷新旧随包快照");
+        assert_eq!(upgraded.revision, upgraded_commit);
+        assert_eq!(
+            fs::read(paths.mihomo_data_dir.join("GeoSite.dat")).unwrap(),
+            b"bundled-site-v2"
         );
 
         fs::remove_dir_all(root).expect("应清理 Geo 数据测试目录");

@@ -421,14 +421,12 @@ pub(crate) struct ConnectionItem {
     pub(crate) upload: u64,
     #[serde(default)]
     pub(crate) download: u64,
-    #[serde(default)]
-    pub(crate) start: String,
     /// 代理链路数组；首个元素为实际出口节点。
     #[serde(default)]
     pub(crate) chains: Vec<String>,
     #[serde(default)]
     pub(crate) rule: String,
-    #[serde(default)]
+    #[serde(rename = "rulePayload", default)]
     pub(crate) rule_payload: String,
     #[serde(default)]
     pub(crate) metadata: ConnectionMetadata,
@@ -468,8 +466,6 @@ impl ConnectionItem {
 /// 连接元数据；字段来自内核实测响应，未知字段直接忽略。
 #[derive(Clone, Debug, Default, Deserialize)]
 pub(crate) struct ConnectionMetadata {
-    #[serde(default)]
-    pub(crate) network: String,
     #[serde(default)]
     pub(crate) host: String,
     #[serde(rename = "destinationIP", default)]
@@ -1123,8 +1119,8 @@ mod tests {
                 "start": "2026-08-30T15:35:09.826432755+08:00",
                 "chains": ["DIRECT"],
                 "providerChains": [""],
-                "rule": "",
-                "rulePayload": ""
+                "rule": "DomainSuffix",
+                "rulePayload": "cloudflare.com"
             }]
         }"#;
         let snapshot: ConnectionsSnapshot = serde_json::from_str::<ConnectionsResponse>(body)
@@ -1136,7 +1132,7 @@ mod tests {
         let connection = &snapshot.connections[0];
         assert_eq!(connection.target(), "speed.cloudflare.com:443");
         assert_eq!(connection.chain(), "DIRECT");
-        assert_eq!(connection.rule_label(), "—");
+        assert_eq!(connection.rule_label(), "DomainSuffix · cloudflare.com");
     }
 
     #[test]
@@ -1158,7 +1154,6 @@ mod tests {
     #[test]
     fn connection_target_falls_back_to_destination_ip() {
         let metadata = ConnectionMetadata {
-            network: "tcp".into(),
             host: String::new(),
             destination_ip: "1.2.3.4".into(),
             destination_port: "80".into(),
@@ -1168,7 +1163,6 @@ mod tests {
             id: "id".into(),
             upload: 1,
             download: 2,
-            start: String::new(),
             chains: vec!["美国 01".into()],
             rule: "Match".into(),
             rule_payload: String::new(),

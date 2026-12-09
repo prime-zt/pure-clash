@@ -211,6 +211,7 @@ fn startup_allows_interactive_elevation(startup_mode: StartupMode) -> bool {
 }
 
 /// 应用外壳用于刷新平台托盘的完整文案快照。
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct TrayTexts {
     pub(super) tooltip: String,
     pub(super) open: String,
@@ -353,6 +354,10 @@ pub(crate) struct PureClash {
     update_releases: Vec<crate::app::about::ReleaseInfo>,
     /// 关于页中已展开的新版本 tag 集合；拉取成功后默认只展开最新版本。
     expanded_update_releases: std::collections::HashSet<String>,
+    /// 应用内更新安装包下载与安装确认状态。
+    update_download: crate::app::about::UpdateDownloadState,
+    /// 下载任务代次，用于过滤过期下载回调。
+    update_download_generation: u64,
     /// 自定义监听添加表单的输入状态。
     listener_form_name: Entity<TextInput>,
     listener_form_port: Entity<TextInput>,
@@ -541,6 +546,8 @@ impl PureClash {
             update_status: None,
             update_releases: Vec::new(),
             expanded_update_releases: std::collections::HashSet::new(),
+            update_download: crate::app::about::UpdateDownloadState::Idle,
+            update_download_generation: 0,
             listener_form_name,
             listener_form_port,
             listener_form_type: "http".to_owned(),
@@ -678,6 +685,25 @@ impl PureClash {
                         if let Some(latest_release) = this.update_releases.first() {
                             this.expanded_update_releases
                                 .insert(latest_release.tag.clone());
+                            // 若远端出现了比本地已下载或已失败记录更新的版本，清除旧状态避免误导。
+                            let stale_download = match &this.update_download {
+                                crate::app::about::UpdateDownloadState::ReadyToInstall {
+                                    version,
+                                    ..
+                                }
+                                | crate::app::about::UpdateDownloadState::Failed {
+                                    version, ..
+                                } => version != &latest_release.version,
+                                _ => false,
+                            };
+                            if stale_download {
+                                this.update_download = crate::app::about::UpdateDownloadState::Idle;
+                            }
+                        } else if !matches!(
+                            this.update_download,
+                            crate::app::about::UpdateDownloadState::Downloading { .. }
+                        ) {
+                            this.update_download = crate::app::about::UpdateDownloadState::Idle;
                         }
                         this.update_status = Some(if count > 0 {
                             let latest = this.update_releases[0].version.clone();
@@ -699,8 +725,10 @@ impl PureClash {
                     }
                     Err(error) => {
                         log_warn!("update", "检查应用更新失败：{error:#}");
+                        let raw = format!("{error:#}");
+                        let redacted = crate::logging::redact(&raw);
                         this.update_status = Some(crate::app::about::UpdateStatus::Failed(
-                            concise_error(&format!("{error:#}"), 160),
+                            concise_error(&redacted, 160),
                         ));
                     }
                 }
@@ -716,6 +744,249 @@ impl PureClash {
             self.expanded_update_releases.insert(tag);
         }
         cx.notify();
+    }
+
+    /// 开始后台下载最新版本安装包，实时把进度同步到左侧边栏，完成后弹窗提醒安装。
+    pub(super) fn start_update_download(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.update_download,
+            crate::app::about::UpdateDownloadState::Downloading { .. }
+        ) {
+            return;
+        }
+        let Some(latest) = self.update_releases.first() else {
+            return;
+        };
+        let Some(asset) = latest.installer_asset.clone() else {
+            return;
+        };
+        let version = latest.version.clone();
+        let total = asset.size;
+        let expected_sha256 = asset.sha256.clone();
+        let requires_elevation = asset.kind.requires_elevation();
+        let updates_dir = self.paths.data_dir.join("updates");
+        let proxy = (self.system_proxy && self.mihomo_running() && !self.tun_running())
+            .then(|| {
+                self.baseline
+                    .as_ref()
+                    .map(|baseline| format!("http://127.0.0.1:{}", baseline.mixed_port))
+            })
+            .flatten();
+
+        self.update_download_generation = self.update_download_generation.wrapping_add(1);
+        let generation = self.update_download_generation;
+        self.update_download = crate::app::about::UpdateDownloadState::Downloading {
+            version: version.clone(),
+            downloaded: 0,
+            total,
+        };
+        log_info!(
+            "update",
+            "开始下载应用更新 v{version}（{}，{}）",
+            asset.name,
+            format_bytes(asset.size)
+        );
+        cx.notify();
+
+        enum DownloadEvent {
+            Progress { downloaded: u64, total: u64 },
+            Finished(anyhow::Result<std::path::PathBuf>),
+        }
+
+        let (sender, receiver) = async_channel::unbounded();
+        cx.background_executor()
+            .spawn(async move {
+                let mut emit = |downloaded, total| {
+                    let _ = sender.send_blocking(DownloadEvent::Progress { downloaded, total });
+                };
+                let result = crate::app::about::download_installer_asset(
+                    &asset,
+                    &updates_dir,
+                    proxy.as_deref(),
+                    &mut emit,
+                );
+                let _ = sender.send_blocking(DownloadEvent::Finished(result));
+            })
+            .detach();
+
+        cx.spawn(async move |this, cx| {
+            while let Ok(event) = receiver.recv().await {
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        if this.update_download_generation != generation {
+                            return false;
+                        }
+                        match event {
+                            DownloadEvent::Progress { downloaded, total } => {
+                                if let crate::app::about::UpdateDownloadState::Downloading {
+                                    downloaded: current_downloaded,
+                                    total: current_total,
+                                    ..
+                                } = &mut this.update_download
+                                {
+                                    *current_downloaded = downloaded;
+                                    *current_total = total;
+                                    cx.notify();
+                                }
+                                true
+                            }
+                            DownloadEvent::Finished(Ok(installer_path)) => {
+                                // 若下载期间重新检查发现最新版本已变化或不再需要更新，放弃弹出过期安装框。
+                                let still_latest = this
+                                    .update_releases
+                                    .first()
+                                    .is_some_and(|release| release.version == version);
+                                if !still_latest {
+                                    log_info!(
+                                        "update",
+                                        "下载完成时目标版本 v{version} 已过期，跳过安装提示"
+                                    );
+                                    this.update_download =
+                                        crate::app::about::UpdateDownloadState::Idle;
+                                    cx.notify();
+                                    return false;
+                                }
+                                log_info!(
+                                    "update",
+                                    "应用更新 v{version} 下载并校验完成：{}",
+                                    installer_path.display()
+                                );
+                                this.update_download =
+                                    crate::app::about::UpdateDownloadState::ReadyToInstall {
+                                        version: version.clone(),
+                                        installer_path,
+                                        size: total,
+                                        sha256: expected_sha256.clone(),
+                                        requires_elevation,
+                                        prompt_open: true,
+                                        launching: false,
+                                        install_error: None,
+                                    };
+                                cx.notify();
+                                // 下载期间若主窗口已最小化/关闭到托盘，自动拉起窗口以便用户看到确认弹窗。
+                                cx.defer(|cx| crate::app::shell::AppShell::open_global(cx));
+                                false
+                            }
+                            DownloadEvent::Finished(Err(error)) => {
+                                log_error!("update", "下载应用更新 v{version} 失败：{error:#}");
+                                let raw = format!("{error:#}");
+                                let redacted = crate::logging::redact(&raw);
+                                this.update_download =
+                                    crate::app::about::UpdateDownloadState::Failed {
+                                        version: version.clone(),
+                                        error: concise_error(&redacted, 180),
+                                    };
+                                cx.notify();
+                                false
+                            }
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn open_update_install_prompt(&mut self, cx: &mut Context<Self>) {
+        if let crate::app::about::UpdateDownloadState::ReadyToInstall {
+            prompt_open,
+            install_error,
+            ..
+        } = &mut self.update_download
+        {
+            *prompt_open = true;
+            *install_error = None;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn dismiss_update_install_prompt(&mut self, cx: &mut Context<Self>) {
+        if let crate::app::about::UpdateDownloadState::ReadyToInstall {
+            prompt_open,
+            launching,
+            ..
+        } = &mut self.update_download
+            && !*launching
+        {
+            *prompt_open = false;
+            cx.notify();
+        }
+    }
+
+    /// 用户确认安装：防双击重入，先复验文件完整性，再拉起平台更新器并经统一路径安全停核退出。
+    pub(super) fn confirm_install_update(&mut self, cx: &mut Context<Self>) {
+        let (version, installer_path, size, sha256) = match &mut self.update_download {
+            crate::app::about::UpdateDownloadState::ReadyToInstall {
+                version,
+                installer_path,
+                size,
+                sha256,
+                launching,
+                install_error,
+                ..
+            } => {
+                if *launching {
+                    return;
+                }
+                *launching = true;
+                *install_error = None;
+                (
+                    version.clone(),
+                    installer_path.clone(),
+                    *size,
+                    sha256.clone(),
+                )
+            }
+            _ => return,
+        };
+
+        // 安装前再次校验大小与 SHA-256，防止“稍后安装”期间文件被杀毒清理、损坏或替换。
+        if let Err(error) = crate::app::about::verify_installer_file(&installer_path, size, &sha256)
+        {
+            log_warn!(
+                "update",
+                "安装前复验 v{version} 更新包失败，切换为可重新下载状态：{error:#}"
+            );
+            let raw = format!("{error:#}");
+            let redacted = crate::logging::redact(&raw);
+            self.update_download = crate::app::about::UpdateDownloadState::Failed {
+                version,
+                error: concise_error(&redacted, 180),
+            };
+            cx.notify();
+            return;
+        }
+
+        match crate::platform::launch_update_installer(&installer_path, &self.paths.log_dir) {
+            Ok(()) => {
+                log_info!(
+                    "update",
+                    "用户确认安装 v{version}，已拉起更新安装程序，正在退出 Pure Clash"
+                );
+                cx.notify();
+                // 延迟到当前实体 update 结束后执行统一退出（恢复系统代理 + 回收内核 + 退出进程），
+                // 避免在实体回调中重入 AppShell。
+                cx.defer(|cx| crate::app::shell::AppShell::quit_global(cx));
+            }
+            Err(error) => {
+                log_error!("update", "启动更新安装程序失败：{error:#}");
+                let raw = format!("{error:#}");
+                let redacted = crate::logging::redact(&raw);
+                if let crate::app::about::UpdateDownloadState::ReadyToInstall {
+                    launching,
+                    install_error,
+                    ..
+                } = &mut self.update_download
+                {
+                    *launching = false;
+                    *install_error = Some(concise_error(&redacted, 180));
+                }
+                cx.notify();
+            }
+        }
     }
 
     /// 设置页显式更新三份 Geo 数据；下载与哈希计算全部放到后台线程。
@@ -1600,6 +1871,7 @@ impl PureClash {
         let Some(controller) = self.controller() else {
             return;
         };
+        let generation = self.core_start_generation;
         self.delay_testing.insert(group_key.clone());
         for node in &nodes {
             self.delay_testing.insert(node.clone());
@@ -1614,6 +1886,10 @@ impl PureClash {
                 this.delay_testing.remove(&group_key);
                 for node in &nodes {
                     this.delay_testing.remove(node);
+                }
+                if this.core_start_generation != generation || !this.mihomo_running() {
+                    cx.notify();
+                    return;
                 }
                 match result {
                     Ok(delays) => {
@@ -1650,6 +1926,7 @@ impl PureClash {
         let Some(controller) = self.controller() else {
             return;
         };
+        let generation = self.core_start_generation;
         self.delay_testing.insert(name.clone());
         let node_name = name.clone();
         cx.notify();
@@ -1660,6 +1937,10 @@ impl PureClash {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.delay_testing.remove(&node_name);
+                if this.core_start_generation != generation || !this.mihomo_running() {
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(delay) => {
                         this.node_delays.insert(node_name.clone(), delay);
@@ -2474,6 +2755,9 @@ impl PureClash {
     /// 供应用外壳/托盘悬浮窗切换主窗口目标页面。
     #[cfg(target_os = "windows")]
     fn navigate_to(&mut self, page: Page, cx: &mut Context<Self>) {
+        if page == Page::Settings {
+            self.refresh_autostart_status();
+        }
         if self.page != page {
             self.page = page;
             cx.notify();
@@ -3569,11 +3853,15 @@ impl Render for PureClash {
                 .child(render_titlebar(self, palette, window, cx))
                 .child(
                     div()
+                        .relative()
                         .flex_1()
                         .min_h_0()
                         .flex()
                         .child(render_sidebar(self, palette, window, cx))
-                        .child(render_page(self, palette, window, cx)),
+                        .child(render_page(self, palette, window, cx))
+                        .children(crate::app::about::render_update_install_modal(
+                            self, palette, window, cx,
+                        )),
                 ),
         );
 

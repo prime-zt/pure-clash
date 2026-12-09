@@ -5,6 +5,6 @@ set -e
 LINK=/usr/bin/pure-clash
 TARGET=/opt/pure-clash/pure-clash
 
-if [ "$1" = configure ] && [ ! -e "$LINK" ]; then
-    ln -s "$TARGET" "$LINK"
+if [ "$1" = configure ]; then
+    ln -sfn "$TARGET" "$LINK"
 fi

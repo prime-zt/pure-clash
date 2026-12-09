@@ -176,12 +176,13 @@ pub(crate) fn set_system_proxy(server: &str) -> Result<()> {
     set_system_proxy_endpoints(server, None)
 }
 
-/// 按状态文件中的原始快照恢复全部设置。
+/// 按状态文件中的原始快照恢复全部设置；快照缺失时退回直接关闭当前桌面的系统代理。
 pub(crate) fn restore_system_proxy(snapshot: &SystemProxySnapshot) -> Result<()> {
-    let linux = snapshot
-        .linux
-        .as_ref()
-        .ok_or_else(|| anyhow!("系统代理状态文件缺少 Linux 快照"))?;
+    let Some(linux) = snapshot.linux.as_ref() else {
+        // 状态文件丢失或损坏时无法还原用户旧代理，但仍应关闭系统代理，
+        // 避免残留指向已停止内核端口的代理设置且开关永久卡死。
+        return disable_detected_desktop_proxy();
+    };
 
     if linux.backend == "kde" {
         validate_kde_snapshot(linux)?;
@@ -217,6 +218,18 @@ pub(crate) fn restore_system_proxy(snapshot: &SystemProxySnapshot) -> Result<()>
         }
     }
     gsettings_set(&linux.schema_prefix, "mode", mode)
+}
+
+/// 缺少托管前快照时直接关闭当前桌面会话的系统代理（GNOME/Cinnamon 或 KDE）。
+fn disable_detected_desktop_proxy() -> Result<()> {
+    match detect_desktop_kind()? {
+        DesktopKind::GSettings(prefix) => gsettings_set(&prefix, "mode", "'none'"),
+        DesktopKind::Kde(tool) => {
+            kde_write_config(tool, KDE_PROXY_GROUP, "ProxyType", "0")?;
+            kde_notify_kio_reload();
+            Ok(())
+        }
+    }
 }
 
 fn detect_desktop_kind() -> Result<DesktopKind> {

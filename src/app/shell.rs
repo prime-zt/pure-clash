@@ -14,10 +14,13 @@ use gpui::{WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions};
 use crate::platform::{SystemTray, TrayAction, show_main_window};
 #[cfg(target_os = "windows")]
 use crate::platform::{
-    TrayRect, compute_tray_popover_placement, cursor_in_popover_or_tray, position_popup_window,
+    TrayRect, compute_tray_popover_placement, cursor_in_popover_or_tray, cursor_in_tray_rect,
+    position_popup_window,
 };
 
 use super::PureClash;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+use super::TrayTexts;
 #[cfg(target_os = "windows")]
 use super::{
     Page,
@@ -53,6 +56,9 @@ pub(crate) struct AppShell {
     tray_watch_generation: u64,
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     system_tray: Option<SystemTray>,
+    /// 缓存上次下发给系统托盘的文案；避免每秒连接轮询触发无意义的 D-Bus / Win32 刷新。
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    last_tray_texts: Option<TrayTexts>,
     /// 观察业务状态刷新托盘；必须持有订阅，否则离开构造函数后监听会失效。
     _runtime_observer: Subscription,
     /// 窗口销毁后清空句柄；按 WindowId 匹配，避免旧窗口事件影响新窗口。
@@ -89,6 +95,8 @@ impl AppShell {
                 tray_watch_generation: 0,
                 #[cfg(any(target_os = "windows", target_os = "linux"))]
                 system_tray: None,
+                #[cfg(any(target_os = "windows", target_os = "linux"))]
+                last_tray_texts: None,
                 _runtime_observer: runtime_observer,
                 _window_closed_observer: window_closed_observer,
             }
@@ -104,6 +112,18 @@ impl AppShell {
             .map(|global| global.0.clone());
         if let Some(shell) = shell {
             let _ = shell.update(cx, |this, cx| this.open_or_focus_main_window(cx));
+        }
+    }
+
+    /// 经统一退出路径安全结束应用（恢复系统代理并回收内核），供安装更新前退出使用。
+    pub(crate) fn quit_global(cx: &mut App) {
+        let shell = cx
+            .try_global::<AppShellGlobal>()
+            .map(|global| global.0.clone());
+        if let Some(shell) = shell {
+            let _ = shell.update(cx, |this, cx| this.request_quit(cx));
+        } else {
+            cx.quit();
         }
     }
 
@@ -207,10 +227,11 @@ impl AppShell {
 
     #[cfg(target_os = "windows")]
     fn on_tray_hover_enter(&mut self, rect: TrayRect, cx: &mut Context<Self>) {
-        self.tray_hover_active = true;
-        if self.tray_popover.is_some() {
+        if self.tray_popover.is_some() || self.tray_hover_active {
+            // 已处于悬停延时或悬浮卡片已打开，忽略连续的 Move 通知。
             return;
         }
+        self.tray_hover_active = true;
         self.tray_show_generation = self.tray_show_generation.wrapping_add(1);
         let generation = self.tray_show_generation;
         cx.spawn(async move |this, cx| {
@@ -220,7 +241,12 @@ impl AppShell {
                     && this.tray_hover_active
                     && this.tray_popover.is_none()
                 {
-                    this.open_tray_popover(rect, cx);
+                    // 弹出前用 Win32 GetCursorPos 二次确认指针仍在图标上，防止快速划过弹出幽灵窗。
+                    if cursor_in_tray_rect(rect) {
+                        this.open_tray_popover(rect, cx);
+                    } else {
+                        this.tray_hover_active = false;
+                    }
                 }
             });
         })
@@ -367,15 +393,19 @@ impl AppShell {
         true
     }
 
-    /// 业务实体在有无窗口时都会发出通知；托盘状态因此始终反映真实运行状态。
-    fn refresh_tray_texts(&self, cx: &App) {
+    /// 业务实体在有无窗口时都会发出通知；仅当托盘文案实际变化时才刷新系统托盘。
+    fn refresh_tray_texts(&mut self, cx: &App) {
         #[cfg(any(target_os = "windows", target_os = "linux"))]
         if let Some(system_tray) = &self.system_tray {
             let texts = self.runtime.read(cx).tray_texts();
+            if self.last_tray_texts.as_ref() == Some(&texts) {
+                return;
+            }
             if let Err(error) = system_tray.set_tooltip(&texts.tooltip) {
                 log_warn!("tray", "更新托盘状态失败：{error:#}");
             }
             system_tray.set_menu_texts(&texts.open, &texts.quit);
+            self.last_tray_texts = Some(texts);
         }
 
         #[cfg(target_os = "macos")]

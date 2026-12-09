@@ -156,6 +156,20 @@ pub(crate) fn position_popup_window(window: &Window, physical_x: i32, physical_y
     }
 }
 
+/// 判断鼠标当前是否仍在托盘图标区域内（附带少量边距以兼容高 DPI 坐标舍入）。
+pub(crate) fn cursor_in_tray_rect(tray: TrayRect) -> bool {
+    let mut cursor = POINT { x: 0, y: 0 };
+    // SAFETY: GetCursorPos 仅向局部 POINT 写入当前屏幕坐标。
+    if unsafe { GetCursorPos(&mut cursor) == 0 } {
+        return false;
+    }
+    let margin = 4;
+    cursor.x >= tray.x - margin
+        && cursor.x <= tray.x + tray.width + margin
+        && cursor.y >= tray.y - margin
+        && cursor.y <= tray.y + tray.height + margin
+}
+
 /// 判断鼠标当前是否仍在悬浮卡片、托盘图标或两者之间的过渡走廊内。
 pub(crate) fn cursor_in_popover_or_tray(window: &Window, tray_rect: TrayRect) -> bool {
     let Some(hwnd) = hwnd_of_window(window) else {

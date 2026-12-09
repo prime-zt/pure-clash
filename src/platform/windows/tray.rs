@@ -88,12 +88,16 @@ fn install_tray_icon_event_handler(action_sender: Sender<TrayAction>) {
                 button_state: MouseButtonState::Down,
                 ..
             } => Some(TrayAction::DismissPopover),
-            TrayIconEvent::Enter { rect, .. } => Some(TrayAction::HoverEnter(TrayRect {
-                x: rect.position.x.round() as i32,
-                y: rect.position.y.round() as i32,
-                width: rect.size.width as i32,
-                height: rect.size.height as i32,
-            })),
+            // tray-icon 0.24 在快速划过图标时可能漏发 Leave 导致内部 entered 残留；
+            // 同时监听 Move，由 AppShell 负责防重与 Win32 GetCursorPos 二次复核。
+            TrayIconEvent::Enter { rect, .. } | TrayIconEvent::Move { rect, .. } => {
+                Some(TrayAction::HoverEnter(TrayRect {
+                    x: rect.position.x.round() as i32,
+                    y: rect.position.y.round() as i32,
+                    width: rect.size.width as i32,
+                    height: rect.size.height as i32,
+                }))
+            }
             TrayIconEvent::Leave { .. } => Some(TrayAction::HoverLeave),
             _ => None,
         };
