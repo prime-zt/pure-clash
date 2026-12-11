@@ -1,7 +1,7 @@
 use gpui::{FontWeight, Rgba, Styled};
 
 use crate::{
-    assets::ICON_SNOWFLAKE,
+    assets::{ICON_LANTERN, ICON_SNOWFLAKE},
     config::{Theme, ThemePreset},
 };
 
@@ -56,6 +56,8 @@ pub(crate) enum SidebarPattern {
     None,
     /// 极淡的静态六角雪花星芒点缀。
     Snowflakes,
+    /// 极淡的静态中式宫灯、菱形窗格与金星点缀。
+    ChineseLattice,
 }
 
 /// 主题可选的轻量静态装饰声明；渲染层仅消费此结构，不写针对具体主题名的分支。
@@ -173,8 +175,51 @@ const CHRISTMAS_THEME: ThemeSpec = ThemeSpec {
     },
 };
 
+/// 新春主题：浅色为「宣纸朱砂」暖杏中国红，深色为「宫灯绛夜」朱漆鎏金系。
+const SPRING_THEME: ThemeSpec = ThemeSpec {
+    preset: ThemePreset::Spring,
+    id: "spring",
+    label_key: "theme.spring",
+    light: Palette {
+        background: hex(0xfbf3ec),
+        surface: hex(0xfffbf6),
+        surface_alt: hex(0xf6e7da),
+        border: hex(0xebcfb8),
+        text: hex(0x2b1814),
+        muted: hex(0x7c5c52),
+        accent: hex(0xc9242b),
+        accent_soft: hex(0xfde5e2),
+        success: hex(0x1b7a58),
+        success_soft: hex(0xe3f3ec),
+        badge_bg: hex(0xb87812),
+        badge_hover: hex(0x9d640d),
+        badge_text: hex(0xfffbf6),
+        decor: hex(0xc88a1e),
+    },
+    dark: Palette {
+        background: hex(0x1a1010),
+        surface: hex(0x241616),
+        surface_alt: hex(0x2f1d1c),
+        border: hex(0x4b2e2b),
+        text: hex(0xfaf0e6),
+        muted: hex(0xb8988e),
+        accent: hex(0xf0544f),
+        accent_soft: hex(0x471e1f),
+        success: hex(0x4ac796),
+        success_soft: hex(0x1b3c2f),
+        badge_bg: hex(0xe5af3e),
+        badge_hover: hex(0xcf9a2c),
+        badge_text: hex(0x1e120c),
+        decor: hex(0xe5af3e),
+    },
+    decor: ThemeDecor {
+        brand_icon: Some(ICON_LANTERN),
+        sidebar_pattern: SidebarPattern::ChineseLattice,
+    },
+};
+
 /// 全部内置主题注册表，按设置页展示顺序排列。
-pub(crate) const THEME_SPECS: &[ThemeSpec] = &[DEFAULT_THEME, CHRISTMAS_THEME];
+pub(crate) const THEME_SPECS: &[ThemeSpec] = &[DEFAULT_THEME, CHRISTMAS_THEME, SPRING_THEME];
 
 impl ThemeSpec {
     pub(crate) const fn all() -> &'static [Self] {
@@ -185,6 +230,7 @@ impl ThemeSpec {
         match preset {
             ThemePreset::Default => &DEFAULT_THEME,
             ThemePreset::Christmas => &CHRISTMAS_THEME,
+            ThemePreset::Spring => &SPRING_THEME,
         }
     }
 

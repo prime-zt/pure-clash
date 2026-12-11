@@ -110,20 +110,151 @@ pub(super) fn render_sidebar(
 fn render_sidebar_spacer(pattern: SidebarPattern, palette: Palette) -> AnyElement {
     match pattern {
         SidebarPattern::None => div().flex_1().into_any_element(),
-        SidebarPattern::Snowflakes => div()
+        SidebarPattern::Snowflakes | SidebarPattern::ChineseLattice => div()
             .flex_1()
             .min_h_0()
             .overflow_hidden()
             .child(
                 canvas(
                     |_, _, _| {},
-                    move |bounds, _, window, _| {
-                        paint_sidebar_snowflakes(bounds, palette, window);
+                    move |bounds, _, window, _| match pattern {
+                        SidebarPattern::Snowflakes => {
+                            paint_sidebar_snowflakes(bounds, palette, window)
+                        }
+                        SidebarPattern::ChineseLattice => {
+                            paint_sidebar_chinese_lattice(bounds, palette, window)
+                        }
+                        SidebarPattern::None => {}
                     },
                 )
                 .size_full(),
             )
             .into_any_element(),
+    }
+}
+
+/// 在侧边栏留白区绘制克制的静态中式宫灯、菱形窗格与金星点缀；留白过矮时自动跳过。
+fn paint_sidebar_chinese_lattice(bounds: Bounds<Pixels>, palette: Palette, window: &mut Window) {
+    let width = f32::from(bounds.size.width);
+    let height = f32::from(bounds.size.height);
+    if width < 80.0 || height < 72.0 {
+        return;
+    }
+
+    let left = f32::from(bounds.origin.x);
+    let top = f32::from(bounds.origin.y);
+
+    // 1. 右上悬垂极简宫灯（朱砂红低透明线条）。
+    let lx = left + width * 0.72;
+    let cord_top = top + (height * 0.08).min(12.0);
+    let cap_top = cord_top + 14.0;
+    let body_h = 24.0_f32.min(height * 0.24);
+    let body_w = body_h * 0.62;
+    let cap_bot = cap_top + body_h;
+
+    let mut lantern = PathBuilder::stroke(px(1.2));
+    // 挂绳与上下灯盖。
+    lantern.move_to(point(px(lx), px(cord_top)));
+    lantern.line_to(point(px(lx), px(cap_top)));
+    lantern.move_to(point(px(lx - body_w * 0.48), px(cap_top)));
+    lantern.line_to(point(px(lx + body_w * 0.48), px(cap_top)));
+    lantern.move_to(point(px(lx - body_w * 0.42), px(cap_bot)));
+    lantern.line_to(point(px(lx + body_w * 0.42), px(cap_bot)));
+
+    // 宫灯八角弧形轮廓与中肋。
+    let mid_y1 = cap_top + body_h * 0.28;
+    let mid_y2 = cap_top + body_h * 0.72;
+    for sign in [-1.0_f32, 1.0_f32] {
+        lantern.move_to(point(px(lx + sign * body_w * 0.42), px(cap_top)));
+        lantern.line_to(point(px(lx + sign * body_w), px(mid_y1)));
+        lantern.line_to(point(px(lx + sign * body_w), px(mid_y2)));
+        lantern.line_to(point(px(lx + sign * body_w * 0.42), px(cap_bot)));
+
+        // 内灯骨线。
+        lantern.move_to(point(px(lx + sign * body_w * 0.22), px(cap_top)));
+        lantern.line_to(point(px(lx + sign * body_w * 0.46), px(mid_y1)));
+        lantern.line_to(point(px(lx + sign * body_w * 0.46), px(mid_y2)));
+        lantern.line_to(point(px(lx + sign * body_w * 0.22), px(cap_bot)));
+    }
+    lantern.move_to(point(px(lx), px(cap_top)));
+    lantern.line_to(point(px(lx), px(cap_bot)));
+
+    // 三缕灯穗。
+    lantern.move_to(point(px(lx), px(cap_bot)));
+    lantern.line_to(point(px(lx), px(cap_bot + 13.0)));
+    for sign in [-1.0_f32, 1.0_f32] {
+        lantern.move_to(point(px(lx + sign * 3.5), px(cap_bot)));
+        lantern.line_to(point(px(lx + sign * 4.5), px(cap_bot + 8.5)));
+    }
+    if let Ok(path) = lantern.build() {
+        window.paint_path(
+            path,
+            Rgba {
+                a: 0.22,
+                ..palette.accent
+            },
+        );
+    }
+
+    // 2. 中左双层中式菱形窗格（鎏金低透明线条）。
+    let dx = left + width * 0.34;
+    let dy = top + height * 0.58;
+    let outer = 20.0_f32.min(height * 0.20);
+    let inner = outer * 0.58;
+
+    let mut lattice = PathBuilder::stroke(px(1.1));
+    for r in [outer, inner] {
+        lattice.move_to(point(px(dx), px(dy - r)));
+        lattice.line_to(point(px(dx + r), px(dy)));
+        lattice.line_to(point(px(dx), px(dy + r)));
+        lattice.line_to(point(px(dx - r), px(dy)));
+        lattice.line_to(point(px(dx), px(dy - r)));
+    }
+    // 窗格四角榫卯短线。
+    let tick = outer * 0.26;
+    lattice.move_to(point(px(dx - tick), px(dy)));
+    lattice.line_to(point(px(dx + tick), px(dy)));
+    lattice.move_to(point(px(dx), px(dy - tick)));
+    lattice.line_to(point(px(dx), px(dy + tick)));
+
+    if let Ok(path) = lattice.build() {
+        window.paint_path(
+            path,
+            Rgba {
+                a: 0.20,
+                ..palette.decor
+            },
+        );
+    }
+
+    // 3. 稀疏四角金星芒点缀，平衡留白视觉节奏。
+    const STARS: [(f32, f32, f32, f32); 3] = [
+        (0.24, 0.22, 5.5, 0.20),
+        (0.76, 0.74, 6.5, 0.18),
+        (0.56, 0.84, 4.5, 0.16),
+    ];
+    for (xr, yr, r, alpha) in STARS {
+        let sx = left + width * xr;
+        let sy = top + height * yr;
+        let mut star = PathBuilder::stroke(px(1.0));
+        star.move_to(point(px(sx - r), px(sy)));
+        star.line_to(point(px(sx + r), px(sy)));
+        star.move_to(point(px(sx), px(sy - r)));
+        star.line_to(point(px(sx), px(sy + r)));
+        let diag = r * 0.45;
+        star.move_to(point(px(sx - diag), px(sy - diag)));
+        star.line_to(point(px(sx + diag), px(sy + diag)));
+        star.move_to(point(px(sx + diag), px(sy - diag)));
+        star.line_to(point(px(sx - diag), px(sy + diag)));
+        if let Ok(path) = star.build() {
+            window.paint_path(
+                path,
+                Rgba {
+                    a: alpha,
+                    ..palette.decor
+                },
+            );
+        }
     }
 }
 

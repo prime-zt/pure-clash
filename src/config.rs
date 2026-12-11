@@ -49,6 +49,8 @@ impl Language {
 pub(crate) enum ThemePreset {
     /// 圣诞主题（暖雪浅色 / 夜杉深色）。
     Christmas,
+    /// 新春主题（宣纸朱砂浅色 / 宫灯绛夜深色）。
+    Spring,
     /// 默认原生配色；放在末尾以承接 `#[serde(other)]` 未知预设回退。
     #[default]
     #[serde(other)]
@@ -581,6 +583,16 @@ mod tests {
         let reloaded = load_or_create_in(&root).expect("应重新读取主题预设");
         assert_eq!(reloaded.config.theme, Theme::Dark);
         assert_eq!(reloaded.config.theme_preset, ThemePreset::Christmas);
+
+        loaded.config.theme = Theme::Light;
+        loaded.config.theme_preset = ThemePreset::Spring;
+        loaded
+            .config
+            .save(&loaded.paths.config_file)
+            .expect("应保存新春主题预设");
+        let spring = load_or_create_in(&root).expect("应重新读取新春主题预设");
+        assert_eq!(spring.config.theme, Theme::Light);
+        assert_eq!(spring.config.theme_preset, ThemePreset::Spring);
 
         // 模拟未来版本主题或未知值，确认回退到默认预设且不影响配置加载。
         fs::write(
