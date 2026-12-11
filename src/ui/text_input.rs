@@ -201,10 +201,8 @@ impl TextInput {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            // Windows 剪贴板常带 CRLF；单行输入框统一折叠为单个空格，避免残留不可见 `\r`。
-            let sanitized = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
-            self.replace_text_in_range(None, &sanitized, window, cx);
+        if let Some(item) = cx.read_from_clipboard() {
+            EntityInputHandler::paste(self, item, window, cx);
         }
     }
 
@@ -351,6 +349,14 @@ impl EntityInputHandler for TextInput {
         self.marked_range = None;
     }
 
+    fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = item.text() {
+            // 同时覆盖 GPUI 0.3 新增的平台级粘贴入口，确保快捷键与系统粘贴都保持单行语义。
+            let sanitized = sanitize_single_line(&text);
+            self.replace_text_in_range(None, &sanitized, window, cx);
+        }
+    }
+
     fn replace_text_in_range(
         &mut self,
         range_utf16: Option<Range<usize>>,
@@ -472,14 +478,6 @@ struct PrepaintState {
     line: Option<ShapedLine>,
     cursor: Option<PaintQuad>,
     selection: Option<PaintQuad>,
-}
-
-impl IntoElement for TextElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for TextElement {
@@ -690,9 +688,20 @@ impl Focusable for TextInput {
 #[allow(dead_code)]
 fn _keystroke_marker(_: &Keystroke) {}
 
+/// 单行输入框粘贴清洗：把 Windows CRLF 与孤立换行统一折叠为单个空格，避免残留不可见 `\r`。
+fn sanitize_single_line(text: &str) -> String {
+    text.replace("\r\n", " ").replace(['\r', '\n'], " ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sanitize_single_line_folds_crlf_and_newlines() {
+        assert_eq!(sanitize_single_line("a\r\nb\nc\rd"), "a b c d");
+        assert_eq!(sanitize_single_line("plain text"), "plain text");
+    }
 
     #[test]
     fn utf16_range_conversion_handles_cjk_and_surrogate_pairs() {

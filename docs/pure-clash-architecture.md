@@ -35,7 +35,7 @@ The initial upstream review was performed on 2026-08-28. The manifest, pinned so
 - `kernel/<version>/manifest.json` is the single source for the bundled version. Updates must change and revalidate the controlled manifest; startup does not automatically select the latest upstream release.
 - The kernel supports `-d` for its home/data directory, `-f` for the config file, `-t` for validation, and controller/secret overrides through `-ext-ctl` and `-secret`.
 - Mihomo is GPL-3.0. Its upstream naming restriction excludes `mihomo` from unaffiliated downstream product names; Pure Clash respects that boundary.
-- GPUI and `gpui_platform` are pinned to Zed `v1.17.2` commit `c8e44cfa7bda9b2e22c8d6934d78969352e7f61a`.
+- GPUI and `gpui_platform` use crates.io `0.3.0` (standalone `zed-industries/gpui`, requiring Rust `>= 1.100`).
 
 Check version-specific behavior against the [official documentation](https://wiki.metacubex.one/), [configuration reference](https://wiki.metacubex.one/config/), [API reference](https://wiki.metacubex.one/api/), [source repository](https://github.com/MetaCubeX/mihomo), and [releases](https://github.com/MetaCubeX/mihomo/releases).
 

@@ -358,7 +358,7 @@ fn compile_windows_resources(project_root: &Path) {
         return;
     }
 
-    // GPUI 0.2.2 会读取资源 ID 1 作为 Windows 窗口图标，winresource 的默认 ID 正好为 1。
+    // GPUI 会读取资源 ID 1 作为 Windows 窗口图标，winresource 的默认 ID 正好为 1。
     let icon_path = project_root.join("assets/windows/pure-clash.ico");
     if !icon_path.is_file() {
         panic!("Windows 应用图标不存在：{}", icon_path.display());

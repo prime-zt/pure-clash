@@ -1,6 +1,6 @@
 //! Linux 字体回退与彩色 Emoji 旗帜渲染修补。
 //!
-//! GPUI 的 Linux 文本系统（`gpui_wgpu::CosmicTextSystem` + `cosmic-text 0.19`）存在三处会导致
+//! GPUI 的 Linux 文本系统（`gpui_renderer_wgpu::CosmicTextSystem` + `cosmic-text 0.19`）存在三处会导致
 //! 代理节点名称中的 Unicode 旗帜（如 `🇭🇰`）退化为双字母（`HK`）的限制：
 //! 1. `.SystemUIFont` 在 Linux 上硬编码映射为 `"IBM Plex Sans"`；系统未安装该字体时，
 //!    `TextSystem::resolve_font` 会丢弃字重（`font_weight`）和用户回退链（`font_fallbacks`），

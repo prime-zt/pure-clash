@@ -35,6 +35,9 @@ jobs:
     needs: version-guard
     steps:
       - uses: actions/checkout@v4
+      # gpui 0.3.0 需要较新的 Rust stable（>= 1.100），先更新工具链再命中 rust-cache。
+      - name: 更新 Rust stable 工具链
+        run: rustup update stable --no-self-update
       - uses: Swatinem/rust-cache@v2
       # runner 镜像不预装 NSIS，经 Chocolatey 安装；脚本会探测默认安装目录。
       - name: 安装 NSIS
@@ -61,6 +64,9 @@ jobs:
     needs: version-guard
     steps:
       - uses: actions/checkout@v4
+      # gpui 0.3.0 需要较新的 Rust stable（>= 1.100），先更新工具链再命中 rust-cache。
+      - name: 更新 Rust stable 工具链
+        run: rustup update stable --no-self-update
       - uses: Swatinem/rust-cache@v2
       # gpui 构建期需要链接 wayland / freetype / X11；22.04 的 glibc 2.35
       # 基线让产物兼容更老的发行版。

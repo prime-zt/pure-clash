@@ -36,7 +36,7 @@ The real-subscription test reads `PURE_CLASH_TEST_SUBSCRIPTION_URL` from the loc
 - Keep UI translations in both `locales/zh-CN.yml` and `locales/en-US.yml`, with matching keys. Do not hardcode product text in render functions.
 - Verify Mihomo APIs, CLI flags, and configuration fields against the [official documentation](https://wiki.metacubex.one/) and the kernel pinned by `kernel/<version>/manifest.json`. Check actual responses before adding an interface and retain useful response fixtures.
 - Keep platform differences in `src/platform/mod.rs` and its platform modules. The `mihomo` module must remain platform-independent.
-- GPUI and `gpui_platform` use Zed `v1.17.2` commit `c8e44cfa7bda9b2e22c8d6934d78969352e7f61a`. Check official examples for the target revision before upgrading.
+- GPUI and `gpui_platform` use crates.io `0.3.0` (standalone `zed-industries/gpui`, requiring Rust `>= 1.100`). Check official examples for the target version before upgrading.
 - Never commit real subscription URLs, authentication headers, controller secrets, node credentials, or personal email addresses. Use `example.com` for examples and a GitHub noreply address for repository commits and package maintainer metadata.
 - Logs and diagnostics must redact credentials and subscription URLs. Validation details are only for the current user.
 - Keep the single-package structure and small dependency set. Prefer the standard library and existing dependencies when they fit.

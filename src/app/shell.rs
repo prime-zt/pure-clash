@@ -46,8 +46,15 @@ impl Global for AppShellGlobal {}
 pub(crate) struct AppShell {
     runtime: Entity<PureClash>,
     main_window: Option<WindowHandle<PureClash>>,
+    /// 异步创建主窗口是否在途；以布尔状态配合 detach 任务接收结果，避免丢弃外层 Task 时漏掉窗口销毁。
+    main_window_opening: bool,
+    /// 标记应用已进入退出流程，拦截在途异步建窗回调重新挂载或激活主窗口。
+    quitting: bool,
     #[cfg(target_os = "windows")]
     tray_popover: Option<WindowHandle<TrayPopover>>,
+    /// 异步创建托盘悬浮卡片是否在途；配合 `tray_watch_generation` 确保已收起时的窗口必定销毁。
+    #[cfg(target_os = "windows")]
+    tray_popover_opening: bool,
     #[cfg(target_os = "windows")]
     tray_hover_active: bool,
     #[cfg(target_os = "windows")]
@@ -85,8 +92,12 @@ impl AppShell {
             Self {
                 runtime,
                 main_window: None,
+                main_window_opening: false,
+                quitting: false,
                 #[cfg(target_os = "windows")]
                 tray_popover: None,
+                #[cfg(target_os = "windows")]
+                tray_popover_opening: false,
                 #[cfg(target_os = "windows")]
                 tray_hover_active: false,
                 #[cfg(target_os = "windows")]
@@ -145,7 +156,11 @@ impl AppShell {
     }
 
     /// 已有窗口时恢复并激活；窗口已销毁时把同一个长期业务实体挂到新窗口。
-    pub(crate) fn open_or_focus_main_window(&mut self, cx: &mut App) {
+    pub(crate) fn open_or_focus_main_window(&mut self, cx: &mut Context<Self>) {
+        if self.quitting {
+            return;
+        }
+
         #[cfg(target_os = "windows")]
         self.close_tray_popover(cx);
 
@@ -166,33 +181,56 @@ impl AppShell {
             return;
         }
 
+        if self.main_window_opening {
+            // 已有异步建窗请求在途，避免连续点击托盘或二次唤起创建重复主窗口。
+            return;
+        }
+
         self.main_window = None;
+        self.main_window_opening = true;
         let bounds = gpui::Bounds::centered(None, size(px(1080.0), px(700.0)), cx);
         let runtime = self.runtime.clone();
-        match cx.open_window(
+        let opening = cx.open_window(
             crate::platform::main_window_options(bounds),
             move |window, _| {
                 window.set_window_title("Pure Clash");
                 runtime
             },
-        ) {
-            Ok(window_handle) => {
-                self.main_window = Some(window_handle);
-                cx.activate(true);
-                // Linux 登录自启不弹 polkit；用户明确打开窗口后，后续启用 TUN
-                // 才允许走交互授权。内核启动本身不会等待窗口。
-                let _ = self.runtime.update(cx, |runtime, cx| {
-                    runtime.allow_interactive_elevation();
-                    runtime.check_startup_updates(cx);
-                });
-            }
-            Err(error) => log_error!("app", "无法创建 Pure Clash 主窗口：{error:#}"),
-        }
+        );
+        cx.spawn(async move |this, cx| {
+            let result = opening.await;
+            let _ = this.update(cx, |this, cx| {
+                this.main_window_opening = false;
+                match result {
+                    Ok(window_handle) => {
+                        if this.quitting {
+                            // 退出期间若异步建窗刚好完成，立即销毁且不再激活或检查更新。
+                            cx.defer(move |cx| {
+                                let _ = window_handle.update(cx, |_, window, _| {
+                                    window.remove_window();
+                                });
+                            });
+                            return;
+                        }
+                        this.main_window = Some(window_handle);
+                        cx.activate(true);
+                        // Linux 登录自启不弹 polkit；用户明确打开窗口后，后续启用 TUN
+                        // 才允许走交互授权。内核启动本身不会等待窗口。
+                        let _ = this.runtime.update(cx, |runtime, cx| {
+                            runtime.allow_interactive_elevation();
+                            runtime.check_startup_updates(cx);
+                        });
+                    }
+                    Err(error) => log_error!("app", "无法创建 Pure Clash 主窗口：{error:#}"),
+                }
+            });
+        })
+        .detach();
     }
 
     /// 托盘悬浮卡片快捷跳转至主窗口指定页面并收起悬浮窗。
     #[cfg(target_os = "windows")]
-    pub(super) fn open_page_in_main_window(&mut self, page: Page, cx: &mut App) {
+    pub(super) fn open_page_in_main_window(&mut self, page: Page, cx: &mut Context<Self>) {
         let _ = self
             .runtime
             .update(cx, |runtime, cx| runtime.navigate_to(page, cx));
@@ -219,6 +257,7 @@ impl AppShell {
 
     /// 托盘“退出”的唯一真实退出路径：先恢复系统状态并回收内核，再结束 GPUI。
     fn request_quit(&mut self, cx: &mut App) {
+        self.quitting = true;
         #[cfg(target_os = "windows")]
         self.close_tray_popover(cx);
         let _ = self.runtime.update(cx, |runtime, _| runtime.shutdown());
@@ -227,8 +266,12 @@ impl AppShell {
 
     #[cfg(target_os = "windows")]
     fn on_tray_hover_enter(&mut self, rect: TrayRect, cx: &mut Context<Self>) {
-        if self.tray_popover.is_some() || self.tray_hover_active {
-            // 已处于悬停延时或悬浮卡片已打开，忽略连续的 Move 通知。
+        if self.quitting
+            || self.tray_popover.is_some()
+            || self.tray_popover_opening
+            || self.tray_hover_active
+        {
+            // 退出中、已处于悬停延时、异步建窗中或悬浮卡片已打开，忽略连续的 Move 通知。
             return;
         }
         self.tray_hover_active = true;
@@ -237,9 +280,11 @@ impl AppShell {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(TRAY_HOVER_SHOW_DELAY).await;
             let _ = this.update(cx, |this, cx| {
-                if this.tray_show_generation == generation
+                if !this.quitting
+                    && this.tray_show_generation == generation
                     && this.tray_hover_active
                     && this.tray_popover.is_none()
+                    && !this.tray_popover_opening
                 {
                     // 弹出前用 Win32 GetCursorPos 二次确认指针仍在图标上，防止快速划过弹出幽灵窗。
                     if cursor_in_tray_rect(rect) {
@@ -284,16 +329,38 @@ impl AppShell {
             window_bounds: Some(WindowBounds::Windowed(placement.logical_bounds)),
             ..Default::default()
         };
-        match cx.open_window(options, move |window, cx| {
+        let watch_generation = self.tray_watch_generation;
+        self.tray_popover_opening = true;
+        let opening = cx.open_window(options, move |window, cx| {
             position_popup_window(window, placement.physical_x, placement.physical_y);
             cx.new(|cx| TrayPopover::new(runtime, shell, cx))
-        }) {
-            Ok(window_handle) => {
-                self.tray_popover = Some(window_handle);
-                self.start_tray_popover_watch(rect, cx);
-            }
-            Err(error) => log_warn!("tray", "无法创建托盘悬浮卡片：{error:#}"),
-        }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = opening.await;
+            let _ = this.update(cx, |this, cx| {
+                this.tray_popover_opening = false;
+                match result {
+                    Ok(window_handle) => {
+                        if this.quitting || this.tray_watch_generation != watch_generation {
+                            // 异步建窗期间已被右键菜单/主窗口激活/退出显式收起，立即销毁。
+                            cx.defer(move |cx| {
+                                let _ = window_handle.update(cx, |_, window, _| {
+                                    window.remove_window();
+                                });
+                            });
+                            return;
+                        }
+                        this.tray_popover = Some(window_handle);
+                        this.start_tray_popover_watch(rect, cx);
+                    }
+                    Err(error) => {
+                        this.tray_hover_active = false;
+                        log_warn!("tray", "无法创建托盘悬浮卡片：{error:#}");
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// 悬浮卡片打开期间定时检查指针是否已离开图标与卡片区域；移开超过宽限期即销毁弹窗。
@@ -345,6 +412,7 @@ impl AppShell {
     pub(super) fn close_tray_popover(&mut self, cx: &mut App) {
         self.tray_hover_active = false;
         self.tray_show_generation = self.tray_show_generation.wrapping_add(1);
+        // 递增代次使在途异步建窗回调识别为过期并自动销毁，不能提前清空 `tray_popover_opening`。
         self.tray_watch_generation = self.tray_watch_generation.wrapping_add(1);
         if let Some(handle) = self.tray_popover.take() {
             // 延迟销毁窗口，避免 `remove_window()` 同步触发 `on_window_closed` 重入 AppShell。

@@ -62,20 +62,10 @@ assets = [
 anyhow = "1.0"
 # 托盘事件经无界通道转交 GPUI 主线程，避免在平台回调线程里直接操作界面状态。
 async-channel = "2.5"
-gpui = {
-    # GPUI 位于 Zed monorepo；固定稳定版 tag 对应提交，确保 Linux
-    # 零窗口存活的 QuitMode API 与构建结果可复现。
-    git = "https://github.com/zed-industries/zed.git",
-    rev = "c8e44cfa7bda9b2e22c8d6934d78969352e7f61a"
-}
-# 最新 GPUI 将平台后端工厂放在同一 monorepo 的 gpui_platform 包中。
-gpui_platform = {
-    git = "https://github.com/zed-industries/zed.git",
-    rev = "c8e44cfa7bda9b2e22c8d6934d78969352e7f61a",
-    # gpui_platform 默认不启用 Linux 窗口后端；显式同时编译 Wayland/X11，
-    # 运行时按当前会话选择，Wayland 不可用时仍可回退 X11。
-    features = ["wayland", "x11"]
-}
+gpui = "0.3.0"
+# 平台后端工厂由独立的 gpui_platform crate 提供；显式同时启用 Linux Wayland/X11，
+# 运行时按当前会话选择，Wayland 不可用时仍可回退 X11。
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
 # 日志时间戳：本地时区格式化，与 Mihomo logrus 输出、journalctl 展示一致。
 jiff = "0.2"
 rust-i18n = "4.2.1"
@@ -93,7 +83,7 @@ uuid = { version = "1.0", features = ["v4"] }
 unicode-segmentation = "1.0"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-# GPUI 0.2.2 尚未提供系统托盘 API，仅在 Windows 目标引入成熟的原生托盘实现。
+# GPUI 尚未提供系统托盘 API，仅在 Windows 目标引入成熟的原生托盘实现。
 tray-icon = { version = "0.24.2", default-features = false }
 # Windows 平台使用 Job Object 管理内核进程，并用命名 Mutex/Event 实现单实例；
 # 注册表与 WinINet 用于读写当前用户的系统代理设置。
