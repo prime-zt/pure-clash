@@ -9,7 +9,9 @@ use crate::{
         ICON_EYE, ICON_EYE_OFF, ICON_FILE_CODE, ICON_GIT_BRANCH, ICON_INFO, ICON_LAYOUT,
         ICON_MESSAGE, ICON_SETTINGS,
     },
-    config::{AppConfig, CustomListener, Language, LoadedConfig, ProfileMeta, TunStack},
+    config::{
+        AppConfig, CustomListener, Language, LoadedConfig, ProfileMeta, ThemePreset, TunStack,
+    },
     kernel::is_available,
     mihomo::{
         MihomoProcess,
@@ -33,7 +35,7 @@ use crate::{
     },
     profile,
     startup::StartupMode,
-    theme::{FontWeightExt, Palette},
+    theme::{FontWeightExt, Palette, ThemeDecor, ThemeSpec},
     ui::TextInput,
 };
 
@@ -633,12 +635,12 @@ impl PureClash {
         }
     }
 
-    fn palette(&self) -> Palette {
-        if self.config.theme.is_dark() {
-            Palette::dark()
-        } else {
-            Palette::light()
-        }
+    pub(super) fn palette(&self) -> Palette {
+        Palette::for_theme(self.config.theme_preset, self.config.theme)
+    }
+
+    pub(super) fn theme_decor(&self) -> ThemeDecor {
+        ThemeSpec::of(self.config.theme_preset).decor
     }
 
     fn select_page(&mut self, page: Page, cx: &mut Context<Self>) {
@@ -1064,6 +1066,23 @@ impl PureClash {
             });
         })
         .detach();
+    }
+
+    /// 切换主题预设并立即持久化；写入失败时完整回滚，保留当前明暗模式。
+    fn set_theme_preset(&mut self, preset: ThemePreset, cx: &mut Context<Self>) {
+        if self.config.theme_preset == preset {
+            return;
+        }
+        let previous = self.config.theme_preset;
+        self.config.theme_preset = preset;
+
+        if let Err(error) = self.config.save(&self.paths.config_file) {
+            self.config.theme_preset = previous;
+            log_warn!("app", "保存主题预设配置失败：{error:#}");
+            return;
+        }
+
+        cx.notify();
     }
 
     /// 标题栏和设置页共用同一主题状态，确保两个入口始终同步。

@@ -2,13 +2,16 @@
 
 #[cfg(target_os = "linux")]
 use gpui::Decorations;
-use gpui::{AnyElement, Context, Styled, Window, div, px, relative, rgb};
+use gpui::{
+    AnyElement, Bounds, Context, PathBuilder, Pixels, Rgba, Styled, Window, canvas, div, point, px,
+    relative, rgb,
+};
 use rust_i18n::t;
 
 use super::about::{UpdateDownloadState, download_percent};
 use super::*;
 use crate::assets::{ICON_INFO, ICON_REFRESH_CW, ICON_TERMINAL};
-use crate::theme::{FontWeightExt, Palette};
+use crate::theme::{FontWeightExt, Palette, SidebarPattern};
 
 pub(super) fn render_sidebar(
     app: &PureClash,
@@ -16,6 +19,7 @@ pub(super) fn render_sidebar(
     window: &mut Window,
     cx: &mut Context<PureClash>,
 ) -> AnyElement {
+    let decor = app.theme_decor();
     let sidebar = div()
         .w(px(220.0))
         .h_full()
@@ -35,16 +39,17 @@ pub(super) fn render_sidebar(
                     .font_semibold()
                     .text_color(palette.muted)
                     .child("PURE CLASH")
+                    .children(decor.brand_icon.map(|path| icon(path, palette.decor, 12.0)))
                     .children(app.update_available.then(|| {
                         div()
                             .id("sidebar-update-available")
                             .px_1()
                             .rounded_sm()
-                            .bg(gpui::rgb(0xdc2626))
-                            .text_color(gpui::rgb(0xffffff))
+                            .bg(palette.badge_bg)
+                            .text_color(palette.badge_text)
                             .text_size(px(10.0))
                             .cursor_pointer()
-                            .hover(|style| style.bg(gpui::rgb(0xb91c1c)))
+                            .hover(move |style| style.bg(palette.badge_hover))
                             .child(tr("about.new_badge"))
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.select_page(Page::About, cx)),
@@ -59,7 +64,7 @@ pub(super) fn render_sidebar(
                     .map(|page| nav_item(page, app.page, palette, cx)),
             ),
         )
-        .child(div().flex_1())
+        .child(render_sidebar_spacer(decor.sidebar_pattern, palette))
         .children(sidebar_update_download(app, palette, cx))
         .child(sidebar_runtime(app, palette, cx))
         .child(
@@ -99,6 +104,89 @@ pub(super) fn render_sidebar(
     let _ = window;
 
     sidebar.into_any_element()
+}
+
+/// 侧边栏中段留白区：默认主题留空，节日主题在此绘制极淡的静态几何点缀（零动画开销）。
+fn render_sidebar_spacer(pattern: SidebarPattern, palette: Palette) -> AnyElement {
+    match pattern {
+        SidebarPattern::None => div().flex_1().into_any_element(),
+        SidebarPattern::Snowflakes => div()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        paint_sidebar_snowflakes(bounds, palette, window);
+                    },
+                )
+                .size_full(),
+            )
+            .into_any_element(),
+    }
+}
+
+/// 在侧边栏留白区绘制数枚克制的静态六角雪花星芒；留白过矮时自动跳过避免挤压。
+fn paint_sidebar_snowflakes(bounds: Bounds<Pixels>, palette: Palette, window: &mut Window) {
+    let width = f32::from(bounds.size.width);
+    let height = f32::from(bounds.size.height);
+    if width < 80.0 || height < 64.0 {
+        return;
+    }
+
+    let left = f32::from(bounds.origin.x);
+    let top = f32::from(bounds.origin.y);
+
+    // 归一化坐标 (x_ratio, y_ratio, radius_px, alpha, use_evergreen_tint)，错落分布于留白中段。
+    const FLAKES: [(f32, f32, f32, f32, bool); 5] = [
+        (0.24, 0.24, 13.0, 0.20, false),
+        (0.74, 0.36, 9.0, 0.16, true),
+        (0.46, 0.56, 16.0, 0.14, false),
+        (0.20, 0.78, 8.0, 0.16, true),
+        (0.78, 0.74, 11.0, 0.18, false),
+    ];
+
+    for (xr, yr, radius, alpha, use_evergreen) in FLAKES {
+        let cx = left + width * xr;
+        let cy = top + height * yr;
+        let base_color = if use_evergreen {
+            palette.success
+        } else {
+            palette.decor
+        };
+        let color = Rgba {
+            a: alpha,
+            ..base_color
+        };
+
+        let mut stroke = PathBuilder::stroke(px(1.1));
+        for arm in 0..6 {
+            let angle = (arm as f32) * std::f32::consts::FRAC_PI_3;
+            let cos_a = angle.cos();
+            let sin_a = angle.sin();
+            stroke.move_to(point(px(cx), px(cy)));
+            stroke.line_to(point(px(cx + cos_a * radius), px(cy + sin_a * radius)));
+
+            // 较大雪花补充一对 45° 冰晶分叉，增强辨识度。
+            if radius >= 10.0 {
+                let branch_origin_x = cx + cos_a * radius * 0.62;
+                let branch_origin_y = cy + sin_a * radius * 0.62;
+                let branch_len = radius * 0.30;
+                for delta in [-0.72_f32, 0.72_f32] {
+                    let b_angle = angle + delta;
+                    stroke.move_to(point(px(branch_origin_x), px(branch_origin_y)));
+                    stroke.line_to(point(
+                        px(branch_origin_x + b_angle.cos() * branch_len),
+                        px(branch_origin_y + b_angle.sin() * branch_len),
+                    ));
+                }
+            }
+        }
+        if let Ok(path) = stroke.build() {
+            window.paint_path(path, color);
+        }
+    }
 }
 
 fn nav_item(

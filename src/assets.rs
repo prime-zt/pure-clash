@@ -30,6 +30,7 @@ pub(crate) const ICON_STOP: &str = "icons/square.svg";
 pub(crate) const ICON_REFRESH_CW: &str = "icons/refresh-cw.svg";
 pub(crate) const ICON_SUN: &str = "icons/sun.svg";
 pub(crate) const ICON_MOON: &str = "icons/moon.svg";
+pub(crate) const ICON_SNOWFLAKE: &str = "icons/snowflake.svg";
 pub(crate) const ICON_WINDOW_MINIMIZE: &str = "icons/window-minimize.svg";
 pub(crate) const ICON_WINDOW_MAXIMIZE: &str = "icons/window-maximize.svg";
 pub(crate) const ICON_WINDOW_CLOSE: &str = "icons/window-close.svg";
@@ -73,6 +74,7 @@ impl AssetSource for Assets {
             ICON_REFRESH_CW => include_bytes!("../assets/icons/refresh-cw.svg"),
             ICON_SUN => include_bytes!("../assets/icons/sun.svg"),
             ICON_MOON => include_bytes!("../assets/icons/moon.svg"),
+            ICON_SNOWFLAKE => include_bytes!("../assets/icons/snowflake.svg"),
             ICON_WINDOW_MINIMIZE => include_bytes!("../assets/icons/window-minimize.svg"),
             ICON_WINDOW_MAXIMIZE => include_bytes!("../assets/icons/window-maximize.svg"),
             ICON_WINDOW_CLOSE => include_bytes!("../assets/icons/window-close.svg"),
@@ -110,6 +112,7 @@ impl AssetSource for Assets {
             ICON_REFRESH_CW.into(),
             ICON_SUN.into(),
             ICON_MOON.into(),
+            ICON_SNOWFLAKE.into(),
             ICON_WINDOW_MINIMIZE.into(),
             ICON_WINDOW_MAXIMIZE.into(),
             ICON_WINDOW_CLOSE.into(),

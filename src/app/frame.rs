@@ -243,6 +243,11 @@ pub(super) fn render_titlebar(
                 .text_color(palette.text)
                 .child("Pure Clash"),
         )
+        .children(
+            app.theme_decor()
+                .brand_icon
+                .map(|path| icon(path, palette.decor, 13.0)),
+        )
         .child(div().h_4().border_l_1().border_color(palette.border))
         .child(
             div()

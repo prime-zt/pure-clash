@@ -12,7 +12,7 @@ use super::{
     TrafficSample, format_bytes, format_speed, icon, overview::current_outbound, tr,
 };
 use crate::assets::{ICON_APP, ICON_GIT_BRANCH, ICON_SETTINGS};
-use crate::theme::{FontWeightExt, Palette};
+use crate::theme::{FontWeightExt, Palette, ThemeDecor};
 
 /// 弹窗直接使用 Windows 原生 DWM 圆角与阴影，不再保留透明外边距，避免双层边框。
 pub(super) const POPOVER_SHADOW_PADDING: f32 = 0.0;
@@ -65,12 +65,8 @@ impl TrayPopover {
 impl Render for TrayPopover {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let app = self.runtime.read(cx);
-        let dark = app.config.theme.is_dark();
-        let palette = if dark {
-            Palette::dark()
-        } else {
-            Palette::light()
-        };
+        let palette = app.palette();
+        let decor = app.theme_decor();
         let running = app.mihomo_running();
         let core_state = app.core_state;
         let system_proxy = app.system_proxy;
@@ -100,7 +96,13 @@ impl Render for TrayPopover {
             .flex()
             .flex_col()
             .gap_3()
-            .child(render_header(core_state, system_proxy, tun_state, palette))
+            .child(render_header(
+                core_state,
+                system_proxy,
+                tun_state,
+                decor,
+                palette,
+            ))
             .child(render_traffic_panel(
                 down_speed,
                 up_speed,
@@ -124,6 +126,7 @@ fn render_header(
     core_state: CoreState,
     system_proxy: bool,
     tun_state: SwitchState,
+    decor: ThemeDecor,
     palette: Palette,
 ) -> AnyElement {
     let (status_dot, status_text) = match core_state {
@@ -150,7 +153,8 @@ fn render_header(
                         .font_semibold()
                         .text_color(palette.text)
                         .child("Pure Clash"),
-                ),
+                )
+                .children(decor.brand_icon.map(|path| icon(path, palette.decor, 13.0))),
         )
         .child(
             div()

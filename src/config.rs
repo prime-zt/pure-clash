@@ -41,7 +41,21 @@ impl Language {
     }
 }
 
-/// 应用支持的界面主题，JSON 中使用小写字符串保存。
+/// 应用支持的界面主题预设；每套预设均配对提供浅色与深色两份配色。
+///
+/// 未知值反序列化时自动回退为 `Default`，避免版本回退或手工编辑导致配置加载失败。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ThemePreset {
+    /// 圣诞主题（暖雪浅色 / 夜杉深色）。
+    Christmas,
+    /// 默认原生配色；放在末尾以承接 `#[serde(other)]` 未知预设回退。
+    #[default]
+    #[serde(other)]
+    Default,
+}
+
+/// 应用支持的明暗模式，JSON 中使用小写字符串保存。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Theme {
@@ -173,8 +187,11 @@ pub(crate) struct AppConfig {
     /// 旧配置缺少该字段时为 None，首次读取后会补写当前随包版本。
     #[serde(default)]
     pub(crate) bundled_mihomo_version: Option<String>,
-    /// 界面主题，可选值为 `dark` 或 `light`，默认为 `dark`。
+    /// 界面明暗模式，可选值为 `dark` 或 `light`，默认为 `light`。
     pub(crate) theme: Theme,
+    /// 界面主题预设，每套预设自带深浅两份配色，默认为 `default`。
+    #[serde(default)]
+    pub(crate) theme_preset: ThemePreset,
     /// 界面语言，可选值为 `zh-CN` 或 `en-US`，默认为 `zh-CN`。
     pub(crate) language: Language,
     /// 强制为每条连接匹配发起进程（注入 `find-process-mode: always`）；
@@ -203,6 +220,7 @@ impl Default for AppConfig {
             mihomo_version: default_mihomo_version(),
             bundled_mihomo_version: Some(default_mihomo_version()),
             theme: Theme::default(),
+            theme_preset: ThemePreset::default(),
             language: Language::default(),
             find_process_always: false,
             tun_stack: TunStack::default(),
@@ -543,6 +561,36 @@ mod tests {
             fs::read_to_string(config_dir.join("default.yaml")).expect("应读取用户配置"),
             custom
         );
+
+        fs::remove_dir_all(root).expect("应清理测试目录");
+    }
+
+    #[test]
+    fn theme_preset_roundtrips_and_falls_back_on_unknown_values() {
+        let root = test_dir("theme-preset");
+        let mut loaded = load_or_create_in(&root).expect("应完成配置初始化");
+        assert_eq!(loaded.config.theme_preset, ThemePreset::Default);
+
+        loaded.config.theme = Theme::Dark;
+        loaded.config.theme_preset = ThemePreset::Christmas;
+        loaded
+            .config
+            .save(&loaded.paths.config_file)
+            .expect("应保存主题预设与深浅模式");
+
+        let reloaded = load_or_create_in(&root).expect("应重新读取主题预设");
+        assert_eq!(reloaded.config.theme, Theme::Dark);
+        assert_eq!(reloaded.config.theme_preset, ThemePreset::Christmas);
+
+        // 模拟未来版本主题或未知值，确认回退到默认预设且不影响配置加载。
+        fs::write(
+            &loaded.paths.config_file,
+            r#"{"theme":"dark","theme_preset":"future-aurora"}"#,
+        )
+        .expect("应写入未知主题预设");
+        let fallback = load_or_create_in(&root).expect("未知主题预设应安全回退");
+        assert_eq!(fallback.config.theme, Theme::Dark);
+        assert_eq!(fallback.config.theme_preset, ThemePreset::Default);
 
         fs::remove_dir_all(root).expect("应清理测试目录");
     }

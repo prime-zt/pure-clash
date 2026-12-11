@@ -7,8 +7,8 @@ use super::*;
 use crate::assets::{
     ICON_FOLDER, ICON_GIT_BRANCH, ICON_PLUS, ICON_REFRESH_CW, ICON_SETTINGS, ICON_SHIELD_CHECK,
 };
-use crate::config::{CustomListener, Language, TunStack};
-use crate::theme::{FontWeightExt, Palette};
+use crate::config::{CustomListener, Language, Theme, ThemePreset, TunStack};
+use crate::theme::{FontWeightExt, Palette, ThemeSpec};
 
 pub(super) fn render_settings(
     app: &PureClash,
@@ -77,6 +77,12 @@ pub(super) fn render_settings(
                     app.baseline.is_some(),
                     palette,
                     cx.listener(|this, _, _, cx| this.toggle_find_process(cx)),
+                ))
+                .child(theme_preset_setting_row(
+                    app.config.theme_preset,
+                    app.config.theme,
+                    palette,
+                    cx,
                 ))
                 .child(setting_row(
                     "setting-dark-theme",
@@ -319,6 +325,105 @@ fn setting_row(
                     toggle.cursor_pointer().on_click(handler)
                 }),
         )
+        .into_any_element()
+}
+
+fn theme_preset_setting_row(
+    selected: ThemePreset,
+    mode: Theme,
+    palette: Palette,
+    cx: &mut Context<PureClash>,
+) -> AnyElement {
+    div()
+        .min_h(px(62.0))
+        .py_2()
+        .flex()
+        .items_center()
+        .gap_3()
+        .border_b_1()
+        .border_color(palette.border)
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_medium()
+                        .text_color(palette.text)
+                        .child(tr("settings.theme_preset")),
+                )
+                .child(
+                    div()
+                        .mt_1()
+                        .text_xs()
+                        .text_color(palette.muted)
+                        .child(tr("settings.theme_preset_detail")),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .justify_end()
+                .gap_1()
+                .p_1()
+                .rounded_sm()
+                .bg(palette.surface_alt)
+                .border_1()
+                .border_color(palette.border)
+                .children(
+                    ThemeSpec::all()
+                        .iter()
+                        .map(|spec| theme_preset_option(spec, selected, mode, palette, cx)),
+                ),
+        )
+        .into_any_element()
+}
+
+fn theme_preset_option(
+    spec: &'static ThemeSpec,
+    selected: ThemePreset,
+    mode: Theme,
+    palette: Palette,
+    cx: &mut Context<PureClash>,
+) -> AnyElement {
+    let active = spec.preset == selected;
+    let preview = spec.palette(mode);
+    let preset = spec.preset;
+    div()
+        .id(SharedString::from(format!("theme-preset-{}", spec.id)))
+        .h(px(28.0))
+        .px_3()
+        .rounded_sm()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap_1p5()
+        .cursor_pointer()
+        .text_xs()
+        .font_medium()
+        .bg(if active {
+            palette.surface
+        } else {
+            palette.surface_alt
+        })
+        .text_color(if active {
+            palette.accent
+        } else {
+            palette.muted
+        })
+        .child(
+            // 预览点随当前明暗模式同步，便于切换前直观看见该主题的主强调与状态色。
+            div()
+                .flex()
+                .items_center()
+                .gap_0p5()
+                .child(div().size(px(6.0)).rounded_full().bg(preview.accent))
+                .child(div().size(px(6.0)).rounded_full().bg(preview.success)),
+        )
+        .child(tr(spec.label_key))
+        .on_click(cx.listener(move |this, _, _, cx| this.set_theme_preset(preset, cx)))
         .into_any_element()
 }
 
