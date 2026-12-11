@@ -286,6 +286,12 @@ pub(crate) struct PureClash {
     connections_failing: bool,
     /// controller 轮询到的活跃连接（按建立时间序）；内核停止时清空。
     connections: Vec<ConnectionItem>,
+    /// 连接页搜索框实体；支持按进程、目标、节点名称实时模糊筛选。
+    connections_search: Entity<TextInput>,
+    /// 监听搜索框输入变更以即时刷新连接列表，不等待下一秒连接轮询。
+    _connections_search_observer: gpui::Subscription,
+    /// 连接页当前表头排序；默认按下载流量从高到低，`None` 表示按建立时间倒序。
+    connection_sort: Option<crate::app::connections::ConnectionSort>,
     /// 实时上传/下载速度与会话累计字节数；由相邻连接快照差分得出。
     traffic_down_speed: u64,
     traffic_up_speed: u64,
@@ -458,6 +464,9 @@ impl PureClash {
             }
         }
 
+        let connections_search =
+            cx.new(|cx| TextInput::new(t!("connections.search_placeholder"), cx));
+        let _connections_search_observer = cx.observe(&connections_search, |_, _, cx| cx.notify());
         let profile_form_name = cx.new(|cx| TextInput::new(t!("profiles.name_placeholder"), cx));
         let profile_form_url = cx.new(|cx| TextInput::new(t!("profiles.url_placeholder"), cx));
         let profile_edit_url = cx.new(|cx| TextInput::new(t!("profiles.url_placeholder"), cx));
@@ -510,6 +519,9 @@ impl PureClash {
             runtime_state_failing: false,
             connections_failing: false,
             connections: Vec::new(),
+            connections_search,
+            _connections_search_observer,
+            connection_sort: Some(crate::app::connections::ConnectionSort::default()),
             traffic_down_speed: 0,
             traffic_up_speed: 0,
             traffic_history: std::collections::VecDeque::with_capacity(TRAFFIC_HISTORY_CAPACITY),
@@ -1150,9 +1162,12 @@ impl PureClash {
 
         // 更新结果文案绑定生成时的 locale，切换语言后清空以避免混合显示。
         self.geodata_status = None;
-        // 输入框占位文案在实体创建时固定，语言切换后按新 locale 重建。
+        // 输入框占位文案在实体创建时固定，语言切换后按新 locale 更新。
         self.profile_form_name = cx.new(|cx| TextInput::new(t!("profiles.name_placeholder"), cx));
         self.profile_form_url = cx.new(|cx| TextInput::new(t!("profiles.url_placeholder"), cx));
+        self.connections_search.update(cx, |input, cx| {
+            input.set_placeholder(t!("connections.search_placeholder"), cx);
+        });
         cx.notify();
     }
 
@@ -1839,6 +1854,24 @@ impl PureClash {
             });
         })
         .detach();
+    }
+
+    /// 点击连接页表头切换排序列与方向（列默认方向 -> 反向 -> 恢复时间倒序）。
+    fn toggle_connection_sort(
+        &mut self,
+        column: crate::app::connections::ConnectionSortColumn,
+        cx: &mut Context<Self>,
+    ) {
+        self.connection_sort =
+            crate::app::connections::ConnectionSort::toggled(self.connection_sort, column);
+        cx.notify();
+    }
+
+    /// 清空连接页搜索筛选关键词。
+    fn clear_connections_search(&mut self, cx: &mut Context<Self>) {
+        self.connections_search
+            .update(cx, |input, cx| input.set_content(String::new(), cx));
+        cx.notify();
     }
 
     /// 节点当前展示的延迟：手动测速结果优先，其次取 /proxies 自带的历史值。
