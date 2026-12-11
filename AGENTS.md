@@ -51,7 +51,7 @@
 ## Stack and commands
 
 - Rust 2024 edition (`>= 1.100`). GPUI and `gpui_platform` use crates.io `0.3.0` (standalone `zed-industries/gpui`). `rust-i18n = 4.2.1`, Windows `tray-icon = 0.24.2`; Unix process handling uses `libc`, non-Windows directory resolution uses `directories = 6.0`.
-- Package version: `0.3.3`. The matching release tag is `v0.3.3`.
+- Package version: `0.3.4`. The matching release tag is `v0.3.4`.
 - Keep the single-package structure. Platform-neutral code stays in `src/platform/mod.rs`; add OS submodules only for real integrations.
 - Verify every Mihomo API, CLI option, and config field against the official documentation and pinned kernel. Check GPUI examples at the pinned revision before changing APIs; GPUI remains pre-1.0.
 - Run: `cargo run`. Check: `cargo check`. Tests: `cargo test`. Format: `cargo fmt --check`. Release build: `cargo build --release`.
