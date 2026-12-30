@@ -1,11 +1,15 @@
 //! 设置页：内核与系统代理、界面语言、主题与运行目录信息。
 
-use gpui::{Animation, AnimationExt, AnyElement, Context, SharedString, Styled, div, px};
+use gpui::{
+    Animation, AnimationExt, AnyElement, Context, KeyDownEvent, SharedString, Styled, div, px,
+};
 
 use super::overview::integration_error_banner;
 use super::*;
 use crate::assets::{
-    ICON_FOLDER, ICON_GIT_BRANCH, ICON_PLUS, ICON_REFRESH_CW, ICON_SETTINGS, ICON_SHIELD_CHECK,
+    ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_CIRCLE_CHECK, ICON_FOLDER, ICON_GIT_BRANCH,
+    ICON_LAYOUT, ICON_PLUS, ICON_REFRESH_CW, ICON_SEARCH, ICON_SETTINGS, ICON_SHIELD_CHECK,
+    ICON_WINDOW_CLOSE,
 };
 use crate::config::{CustomListener, Language, Theme, ThemePreset, TunStack};
 use crate::theme::{FontWeightExt, Palette, ThemeSpec};
@@ -55,6 +59,7 @@ pub(super) fn render_settings(
                     palette,
                     cx.listener(|this, _, _, cx| this.toggle_system_proxy(cx)),
                 ))
+                .child(system_proxy_bypass_row(app, palette, cx))
                 .child(setting_row(
                     "setting-tun",
                     tr("settings.tun"),
@@ -69,6 +74,7 @@ pub(super) fn render_settings(
                     cx.listener(|this, _, _, cx| this.toggle_tun(cx)),
                 ))
                 .child(tun_stack_setting_row(app, palette, cx))
+                .child(tun_route_exclude_row(app, palette, cx))
                 .child(setting_row(
                     "setting-find-process",
                     tr("settings.find_process"),
@@ -77,6 +83,21 @@ pub(super) fn render_settings(
                     app.baseline.is_some(),
                     palette,
                     cx.listener(|this, _, _, cx| this.toggle_find_process(cx)),
+                )),
+        )
+        .child(
+            div()
+                .mt_4()
+                .p_4()
+                .rounded_md()
+                .bg(palette.surface)
+                .border_1()
+                .border_color(palette.border)
+                .child(section_heading(
+                    tr("settings.appearance"),
+                    tr("settings.appearance_detail"),
+                    ICON_LAYOUT,
+                    palette,
                 ))
                 .child(theme_preset_setting_row(
                     app.config.theme_preset,
@@ -95,7 +116,8 @@ pub(super) fn render_settings(
                         this.toggle_theme(cx);
                     }),
                 ))
-                .child(language_setting_row(app.config.language, palette, cx)),
+                .child(language_setting_row(app.config.language, palette, cx))
+                .child(font_family_setting_row(app, palette, cx)),
         )
         .child(render_listeners_section(app, palette, cx))
         .child(
@@ -328,6 +350,522 @@ fn setting_row(
         .into_any_element()
 }
 
+/// 设置页“系统代理绕过”折叠编辑行：收起时仅展示条目计数，展开后以标签形式增删与恢复默认。
+fn system_proxy_bypass_row(
+    app: &PureClash,
+    palette: Palette,
+    cx: &mut Context<PureClash>,
+) -> AnyElement {
+    let expanded = app.proxy_bypass_open;
+    let count_label = t!(
+        "settings.proxy_bypass_count",
+        count = app.config.system_proxy_bypass.len()
+    )
+    .into_owned();
+
+    div()
+        .border_b_1()
+        .border_color(palette.border)
+        .child(
+            div()
+                .id("setting-system-proxy-bypass-toggle")
+                .min_h(px(62.0))
+                .py_2()
+                .flex()
+                .items_center()
+                .gap_3()
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_proxy_bypass_panel(cx)))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_medium()
+                                .text_color(palette.text)
+                                .child(tr("settings.proxy_bypass")),
+                        )
+                        .child(
+                            div()
+                                .mt_1()
+                                .text_xs()
+                                .text_color(palette.muted)
+                                .child(tr("settings.proxy_bypass_detail")),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .px_2()
+                                .py(px(3.0))
+                                .rounded_sm()
+                                .bg(palette.surface_alt)
+                                .border_1()
+                                .border_color(palette.border)
+                                .text_xs()
+                                .text_color(palette.muted)
+                                .child(count_label),
+                        )
+                        .child(icon(
+                            if expanded {
+                                ICON_CHEVRON_DOWN
+                            } else {
+                                ICON_CHEVRON_RIGHT
+                            },
+                            palette.muted,
+                            14.0,
+                        )),
+                ),
+        )
+        .when(expanded, |section| {
+            section.child(
+                div()
+                    .pb_3()
+                    .flex()
+                    .flex_col()
+                    .gap_2p5()
+                    .child(if app.config.system_proxy_bypass.is_empty() {
+                        div()
+                            .px_3()
+                            .py_2()
+                            .rounded_sm()
+                            .bg(palette.surface_alt)
+                            .text_xs()
+                            .text_color(palette.muted)
+                            .child(tr("settings.proxy_bypass_empty"))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1p5()
+                            .children(app.config.system_proxy_bypass.iter().enumerate().map(
+                                |(index, entry)| {
+                                    div()
+                                        .px_2p5()
+                                        .py_1()
+                                        .rounded_full()
+                                        .bg(palette.surface_alt)
+                                        .border_1()
+                                        .border_color(palette.border)
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .text_xs()
+                                        .text_color(palette.text)
+                                        .child(entry.clone())
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "proxy-bypass-remove-{index}"
+                                                )))
+                                                .size(px(16.0))
+                                                .rounded_full()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .hover(|style| style.bg(palette.surface))
+                                                .child(icon(ICON_WINDOW_CLOSE, palette.muted, 10.0))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.remove_proxy_bypass_entry(index, cx);
+                                                })),
+                                        )
+                                },
+                            ))
+                            .into_any_element()
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(30.0))
+                                    .px_2p5()
+                                    .rounded_sm()
+                                    .bg(palette.surface_alt)
+                                    .border_1()
+                                    .border_color(palette.border)
+                                    .flex()
+                                    .items_center()
+                                    .overflow_hidden()
+                                    .text_color(palette.text)
+                                    .on_key_down(cx.listener(
+                                        |this, event: &KeyDownEvent, _, cx| {
+                                            if event.keystroke.key == "enter"
+                                                && !event.is_held
+                                                && !event.keystroke.modifiers.modified()
+                                                && !this
+                                                    .proxy_bypass_input
+                                                    .read(cx)
+                                                    .has_marked_text()
+                                            {
+                                                cx.stop_propagation();
+                                                this.add_proxy_bypass_entries(cx);
+                                            }
+                                        },
+                                    ))
+                                    .child(app.proxy_bypass_input.clone()),
+                            )
+                            .child(
+                                div()
+                                    .id("proxy-bypass-add")
+                                    .h(px(30.0))
+                                    .px_3()
+                                    .rounded_sm()
+                                    .bg(palette.accent)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap_1()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(palette.surface)
+                                    .child(icon(ICON_PLUS, palette.surface, 12.0))
+                                    .child(tr("settings.proxy_bypass_add"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.add_proxy_bypass_entries(cx);
+                                    })),
+                            )
+                            .when(!app.config.system_proxy_bypass.is_empty(), |row| {
+                                row.child(
+                                    div()
+                                        .id("proxy-bypass-clear")
+                                        .h(px(30.0))
+                                        .px_3()
+                                        .rounded_sm()
+                                        .bg(palette.surface_alt)
+                                        .border_1()
+                                        .border_color(palette.border)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(|style| style.bg(palette.background))
+                                        .text_xs()
+                                        .text_color(palette.muted)
+                                        .child(tr("settings.clear_all"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.clear_proxy_bypass_entries(cx);
+                                        })),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id("proxy-bypass-reset")
+                                    .h(px(30.0))
+                                    .px_3()
+                                    .rounded_sm()
+                                    .bg(palette.surface_alt)
+                                    .border_1()
+                                    .border_color(palette.border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(palette.background))
+                                    .text_xs()
+                                    .text_color(palette.muted)
+                                    .child(tr("settings.proxy_bypass_reset"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.reset_proxy_bypass_defaults(cx);
+                                    })),
+                            ),
+                    )
+                    .when_some(app.proxy_bypass_error.as_ref(), |panel, error| {
+                        panel.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(0xd15b5b))
+                                .child(error.clone()),
+                        )
+                    }),
+            )
+        })
+        .into_any_element()
+}
+
+/// 设置页“TUN 路由排除”折叠编辑行：对应 Mihomo `tun.route-exclude-address`（仅支持 IP/CIDR）。
+fn tun_route_exclude_row(
+    app: &PureClash,
+    palette: Palette,
+    cx: &mut Context<PureClash>,
+) -> AnyElement {
+    let expanded = app.tun_exclude_open;
+    let operable = app.tun_stack_operable();
+    let count_label = t!(
+        "settings.tun_exclude_count",
+        count = app.config.tun_route_exclude_address.len()
+    )
+    .into_owned();
+
+    div()
+        .border_b_1()
+        .border_color(palette.border)
+        .child(
+            div()
+                .id("setting-tun-exclude-toggle")
+                .min_h(px(62.0))
+                .py_2()
+                .flex()
+                .items_center()
+                .gap_3()
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_tun_exclude_panel(cx)))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_medium()
+                                .text_color(palette.text)
+                                .child(tr("settings.tun_exclude")),
+                        )
+                        .child(
+                            div()
+                                .mt_1()
+                                .text_xs()
+                                .text_color(palette.muted)
+                                .child(tr("settings.tun_exclude_detail")),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .px_2()
+                                .py(px(3.0))
+                                .rounded_sm()
+                                .bg(palette.surface_alt)
+                                .border_1()
+                                .border_color(palette.border)
+                                .text_xs()
+                                .text_color(palette.muted)
+                                .child(count_label),
+                        )
+                        .child(icon(
+                            if expanded {
+                                ICON_CHEVRON_DOWN
+                            } else {
+                                ICON_CHEVRON_RIGHT
+                            },
+                            palette.muted,
+                            14.0,
+                        )),
+                ),
+        )
+        .when(expanded, |section| {
+            section.child(
+                div()
+                    .pb_3()
+                    .flex()
+                    .flex_col()
+                    .gap_2p5()
+                    .opacity(if operable { 1.0 } else { 0.6 })
+                    .child(if app.config.tun_route_exclude_address.is_empty() {
+                        div()
+                            .px_3()
+                            .py_2()
+                            .rounded_sm()
+                            .bg(palette.surface_alt)
+                            .text_xs()
+                            .text_color(palette.muted)
+                            .child(tr("settings.tun_exclude_empty"))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_1p5()
+                            .children(app.config.tun_route_exclude_address.iter().enumerate().map(
+                                |(index, entry)| {
+                                    div()
+                                        .px_2p5()
+                                        .py_1()
+                                        .rounded_full()
+                                        .bg(palette.surface_alt)
+                                        .border_1()
+                                        .border_color(palette.border)
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .text_xs()
+                                        .text_color(palette.text)
+                                        .child(entry.clone())
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "tun-exclude-remove-{index}"
+                                                )))
+                                                .size(px(16.0))
+                                                .rounded_full()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .when(operable, |button| {
+                                                    button
+                                                        .cursor_pointer()
+                                                        .hover(|style| style.bg(palette.surface))
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.remove_tun_route_exclude_entry(
+                                                                    index, cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                })
+                                                .child(icon(
+                                                    ICON_WINDOW_CLOSE,
+                                                    palette.muted,
+                                                    10.0,
+                                                )),
+                                        )
+                                },
+                            ))
+                            .into_any_element()
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(30.0))
+                                    .px_2p5()
+                                    .rounded_sm()
+                                    .bg(palette.surface_alt)
+                                    .border_1()
+                                    .border_color(palette.border)
+                                    .flex()
+                                    .items_center()
+                                    .overflow_hidden()
+                                    .text_color(palette.text)
+                                    .on_key_down(cx.listener(
+                                        |this, event: &KeyDownEvent, _, cx| {
+                                            if event.keystroke.key == "enter"
+                                                && !event.is_held
+                                                && !event.keystroke.modifiers.modified()
+                                                && !this
+                                                    .tun_exclude_input
+                                                    .read(cx)
+                                                    .has_marked_text()
+                                            {
+                                                cx.stop_propagation();
+                                                this.add_tun_route_exclude_entries(cx);
+                                            }
+                                        },
+                                    ))
+                                    .child(app.tun_exclude_input.clone()),
+                            )
+                            .child(
+                                div()
+                                    .id("tun-exclude-add")
+                                    .h(px(30.0))
+                                    .px_3()
+                                    .rounded_sm()
+                                    .bg(palette.accent)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap_1()
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(palette.surface)
+                                    .child(icon(ICON_PLUS, palette.surface, 12.0))
+                                    .child(tr("settings.tun_exclude_add"))
+                                    .when(operable, |button| {
+                                        button.cursor_pointer().on_click(cx.listener(
+                                            |this, _, _, cx| {
+                                                this.add_tun_route_exclude_entries(cx);
+                                            },
+                                        ))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("tun-exclude-add-lan")
+                                    .h(px(30.0))
+                                    .px_3()
+                                    .rounded_sm()
+                                    .bg(palette.surface_alt)
+                                    .border_1()
+                                    .border_color(palette.border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_xs()
+                                    .text_color(palette.muted)
+                                    .child(tr("settings.tun_exclude_add_lan"))
+                                    .when(operable, |button| {
+                                        button
+                                            .cursor_pointer()
+                                            .hover(|style| style.bg(palette.background))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.add_common_lan_tun_excludes(cx);
+                                            }))
+                                    }),
+                            )
+                            .when(!app.config.tun_route_exclude_address.is_empty(), |row| {
+                                row.child(
+                                    div()
+                                        .id("tun-exclude-clear")
+                                        .h(px(30.0))
+                                        .px_3()
+                                        .rounded_sm()
+                                        .bg(palette.surface_alt)
+                                        .border_1()
+                                        .border_color(palette.border)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_xs()
+                                        .text_color(palette.muted)
+                                        .child(tr("settings.clear_all"))
+                                        .when(operable, |button| {
+                                            button
+                                                .cursor_pointer()
+                                                .hover(|style| style.bg(palette.background))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.clear_tun_route_exclude_entries(cx);
+                                                }))
+                                        }),
+                                )
+                            }),
+                    )
+                    .when_some(app.tun_exclude_error.as_ref(), |panel, error| {
+                        panel.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(0xd15b5b))
+                                .child(error.clone()),
+                        )
+                    }),
+            )
+        })
+        .into_any_element()
+}
+
 fn theme_preset_setting_row(
     selected: ThemePreset,
     mode: Theme,
@@ -424,6 +962,313 @@ fn theme_preset_option(
         )
         .child(tr(spec.label_key))
         .on_click(cx.listener(move |this, _, _, cx| this.set_theme_preset(preset, cx)))
+        .into_any_element()
+}
+
+/// 字体选择器单次渲染的候选数量上限，避免系统数百个字体一次性铺开拖慢页面布局。
+const FONT_PICKER_RENDER_LIMIT: usize = 36;
+
+/// 设置页“界面字体”折叠选择行：默认显示当前字体名，展开后支持按关键词筛选系统已安装字体并即时切换。
+fn font_family_setting_row(
+    app: &PureClash,
+    palette: Palette,
+    cx: &mut Context<PureClash>,
+) -> AnyElement {
+    let expanded = app.font_picker_open;
+    let current_label: SharedString = match app.config.font_family.as_deref() {
+        Some(family) => SharedString::from(family.to_owned()),
+        None => tr("settings.font_default"),
+    };
+
+    div()
+        .border_b_1()
+        .border_color(palette.border)
+        .child(
+            div()
+                .id("setting-font-family-toggle")
+                .min_h(px(62.0))
+                .py_2()
+                .flex()
+                .items_center()
+                .gap_3()
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_font_picker(cx)))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_medium()
+                                .text_color(palette.text)
+                                .child(tr("settings.font_family")),
+                        )
+                        .child(
+                            div()
+                                .mt_1()
+                                .text_xs()
+                                .text_color(palette.muted)
+                                .child(tr("settings.font_family_detail")),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .max_w(px(220.0))
+                                .truncate()
+                                .px_2()
+                                .py(px(3.0))
+                                .rounded_sm()
+                                .bg(palette.surface_alt)
+                                .border_1()
+                                .border_color(palette.border)
+                                .text_xs()
+                                .text_color(if app.config.font_family.is_some() {
+                                    palette.accent
+                                } else {
+                                    palette.muted
+                                })
+                                .child(current_label),
+                        )
+                        .child(icon(
+                            if expanded {
+                                ICON_CHEVRON_DOWN
+                            } else {
+                                ICON_CHEVRON_RIGHT
+                            },
+                            palette.muted,
+                            14.0,
+                        )),
+                ),
+        )
+        .when(expanded, |section| {
+            let query = app.font_search_input.read(cx).content().to_owned();
+            let tokens: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+            let has_query = !tokens.is_empty();
+            let all_fonts = app.available_fonts.as_deref().unwrap_or(&[]);
+            let matched: Vec<&String> = all_fonts
+                .iter()
+                .filter(|name| {
+                    if tokens.is_empty() {
+                        return true;
+                    }
+                    let lower = name.to_lowercase();
+                    tokens.iter().all(|token| lower.contains(token))
+                })
+                .collect();
+
+            let selected = app.config.font_family.as_deref();
+            let mut items: Vec<AnyElement> = Vec::new();
+            let mut pinned_selected: Option<&str> = None;
+            if !has_query {
+                items.push(font_option_card(
+                    "font-opt-default",
+                    tr("settings.font_default"),
+                    selected.is_none(),
+                    palette,
+                    cx.listener(|this, _, _, cx| this.set_font_family(None, cx)),
+                ));
+                // 若当前已选字体在字母表靠后位置，未搜索时置顶紧跟“自动默认”，展开即可直观看到高亮态。
+                if let Some(sel) = selected
+                    && let Some(found) = matched.iter().find(|name| name.eq_ignore_ascii_case(sel))
+                {
+                    let family_owned = (*found).clone();
+                    pinned_selected = Some(found.as_str());
+                    items.push(font_option_card(
+                        "font-opt-selected",
+                        SharedString::from(family_owned.clone()),
+                        true,
+                        palette,
+                        cx.listener(move |this, _, _, cx| {
+                            this.set_font_family(Some(family_owned.clone()), cx);
+                        }),
+                    ));
+                }
+            }
+            let remaining_slots = FONT_PICKER_RENDER_LIMIT.saturating_sub(items.len());
+            let mut shown_fonts = usize::from(pinned_selected.is_some());
+            for (idx, family) in matched
+                .iter()
+                .filter(|name| !pinned_selected.is_some_and(|pin| name.eq_ignore_ascii_case(pin)))
+                .take(remaining_slots)
+                .enumerate()
+            {
+                shown_fonts += 1;
+                let family_owned = (*family).clone();
+                let active = selected.is_some_and(|sel| sel.eq_ignore_ascii_case(family));
+                items.push(font_option_card(
+                    SharedString::from(format!("font-opt-{idx}")),
+                    SharedString::from(family_owned.clone()),
+                    active,
+                    palette,
+                    cx.listener(move |this, _, _, cx| {
+                        this.set_font_family(Some(family_owned.clone()), cx);
+                    }),
+                ));
+            }
+            let hidden_count = matched.len().saturating_sub(shown_fonts);
+
+            section.child(
+                div()
+                    .pb_3()
+                    .flex()
+                    .flex_col()
+                    .gap_2p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .max_w(px(340.0))
+                                    .h(px(30.0))
+                                    .px_2p5()
+                                    .rounded_sm()
+                                    .bg(palette.surface_alt)
+                                    .border_1()
+                                    .border_color(palette.border)
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(icon(ICON_SEARCH, palette.muted, 13.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_color(palette.text)
+                                            .child(app.font_search_input.clone()),
+                                    )
+                                    .when(!query.is_empty(), |bar| {
+                                        bar.child(
+                                            div()
+                                                .id("font-search-clear")
+                                                .size(px(18.0))
+                                                .rounded_sm()
+                                                .flex_none()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .hover(|style| style.bg(palette.surface))
+                                                .child(icon(ICON_WINDOW_CLOSE, palette.muted, 10.0))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.clear_font_search(cx);
+                                                })),
+                                        )
+                                    }),
+                            )
+                            .when(selected.is_some(), |bar| {
+                                bar.child(
+                                    div()
+                                        .id("font-reset-default")
+                                        .h(px(30.0))
+                                        .px_3()
+                                        .rounded_sm()
+                                        .bg(palette.surface_alt)
+                                        .border_1()
+                                        .border_color(palette.border)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(|style| style.bg(palette.background))
+                                        .text_xs()
+                                        .text_color(palette.muted)
+                                        .child(tr("settings.font_reset"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.set_font_family(None, cx);
+                                        })),
+                                )
+                            }),
+                    )
+                    .child(if items.is_empty() {
+                        div()
+                            .px_3()
+                            .py_3()
+                            .rounded_sm()
+                            .bg(palette.surface_alt)
+                            .text_xs()
+                            .text_color(palette.muted)
+                            .child(tr("settings.font_search_empty"))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .grid()
+                            .grid_cols(3)
+                            .gap_1p5()
+                            .children(items)
+                            .into_any_element()
+                    })
+                    .when(hidden_count > 0, |panel| {
+                        panel.child(div().text_xs().text_color(palette.muted).child(
+                            t!("settings.font_more_hint", count = hidden_count).into_owned(),
+                        ))
+                    }),
+            )
+        })
+        .into_any_element()
+}
+
+fn font_option_card(
+    id: impl Into<gpui::ElementId>,
+    label: SharedString,
+    active: bool,
+    palette: Palette,
+    handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    div()
+        .id(id)
+        .min_w_0()
+        .h(px(32.0))
+        .px_2p5()
+        .rounded_sm()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_1p5()
+        .cursor_pointer()
+        .bg(if active {
+            palette.accent_soft
+        } else {
+            palette.surface_alt
+        })
+        .border_1()
+        .border_color(if active {
+            palette.accent
+        } else {
+            palette.border
+        })
+        .hover(move |style| {
+            if active {
+                style
+            } else {
+                style.bg(palette.background)
+            }
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .font_medium()
+                .text_color(if active { palette.accent } else { palette.text })
+                .child(label),
+        )
+        .when(active, |card| {
+            card.child(icon(ICON_CIRCLE_CHECK, palette.accent, 13.0))
+        })
+        .on_click(handler)
         .into_any_element()
 }
 

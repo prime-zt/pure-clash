@@ -906,6 +906,7 @@ mod tests {
             secret: "activate-secret".to_owned(),
             tun_enable: false,
             tun_stack: crate::config::TunStack::default(),
+            tun_route_exclude_address: Vec::new(),
             find_process_always: false,
             listeners: Vec::new(),
         };

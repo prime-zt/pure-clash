@@ -67,7 +67,7 @@ pub(crate) use tray::TrayRect;
 pub(crate) use tray::{SystemTray, TrayAction};
 
 #[cfg(target_os = "linux")]
-pub(crate) use linux::{apply_ui_font, configure_fonts, show_main_window};
+pub(crate) use linux::{apply_ui_font, configure_fonts, set_ui_font_family, show_main_window};
 #[cfg(target_os = "windows")]
 pub(crate) use windows::{
     compute_tray_popover_placement, cursor_in_popover_or_tray, cursor_in_tray_rect,
@@ -75,11 +75,74 @@ pub(crate) use windows::{
 };
 
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn configure_fonts(_cx: &mut gpui::App) {}
+static UI_FONT_OVERRIDE: std::sync::RwLock<Option<gpui::SharedString>> =
+    std::sync::RwLock::new(None);
 
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn apply_ui_font<T: gpui::Styled>(element: T) -> T {
+pub(crate) fn configure_fonts(cx: &mut gpui::App, preferred_family: Option<&str>) {
+    set_ui_font_family(preferred_family, cx);
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn set_ui_font_family(preferred_family: Option<&str>, cx: &mut gpui::App) {
+    let resolved = crate::config::normalize_font_family(preferred_family).and_then(|requested| {
+        let installed = cx.text_system().all_font_names();
+        match installed
+            .into_iter()
+            .find(|name| name.eq_ignore_ascii_case(&requested))
+        {
+            Some(matched) => Some(gpui::SharedString::from(matched)),
+            None => {
+                log_warn!(
+                    "app",
+                    "配置中的自定义字体 `{requested}` 在当前系统不可用，已回退默认字体"
+                );
+                None
+            }
+        }
+    });
+    if let Ok(mut guard) = UI_FONT_OVERRIDE.write() {
+        *guard = resolved;
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn apply_ui_font<T: gpui::Styled>(mut element: T) -> T {
+    if let Ok(guard) = UI_FONT_OVERRIDE.read()
+        && let Some(family) = guard.as_ref()
+    {
+        element.text_style().font_family = Some(family.clone());
+    }
     element
+}
+
+/// 枚举当前系统可用于界面展示的字体家族名：过滤隐藏系统字体与 Windows `@` 竖排副本，去重并排序。
+pub(crate) fn list_ui_font_families(cx: &gpui::App) -> Vec<String> {
+    filter_ui_font_families(cx.text_system().all_font_names())
+}
+
+fn filter_ui_font_families(raw: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut fonts: Vec<String> = raw
+        .into_iter()
+        .filter_map(|name| {
+            let trimmed = name.trim();
+            if trimmed.is_empty()
+                || trimmed.starts_with('@')
+                || trimmed.starts_with('.')
+                || trimmed.chars().any(char::is_control)
+            {
+                return None;
+            }
+            if seen.insert(trimmed.to_ascii_lowercase()) {
+                Some(trimmed.to_owned())
+            } else {
+                None
+            }
+        })
+        .collect();
+    fonts.sort_by_key(|name| name.to_ascii_lowercase());
+    fonts
 }
 
 #[cfg(target_os = "linux")]
@@ -101,8 +164,9 @@ pub(crate) use windows::{
 pub(crate) fn set_system_proxy_endpoints(
     http_server: &str,
     _socks_server: Option<&str>,
+    bypass: &[String],
 ) -> anyhow::Result<()> {
-    windows::set_system_proxy(http_server)
+    windows::set_system_proxy(http_server, bypass)
 }
 
 /// 当前运行环境支持的应用内更新包类型；未知或源码自编译环境返回 `None`，退回浏览器手动下载。
@@ -241,13 +305,14 @@ mod system_proxy_stub {
         anyhow::bail!("当前平台暂不支持系统代理")
     }
 
-    pub(crate) fn set_system_proxy(_server: &str) -> anyhow::Result<()> {
+    pub(crate) fn set_system_proxy(_server: &str, _bypass: &[String]) -> anyhow::Result<()> {
         anyhow::bail!("当前平台暂不支持系统代理")
     }
 
     pub(crate) fn set_system_proxy_endpoints(
         _http: &str,
         _socks: Option<&str>,
+        _bypass: &[String],
     ) -> anyhow::Result<()> {
         anyhow::bail!("当前平台暂不支持系统代理")
     }
@@ -265,6 +330,12 @@ pub(crate) struct SystemProxySnapshot {
     pub(crate) prev_enabled: bool,
     /// 托管前的代理服务器地址。
     pub(crate) prev_server: String,
+    /// Windows 托管前的 `ProxyOverride` 原始值；`None` 表示托管前该键不存在（或来自旧版快照）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) prev_override: Option<String>,
+    /// 标记本次快照是否托管过 Windows `ProxyOverride`，兼容未记录该键的旧版状态文件。
+    #[serde(default)]
+    pub(crate) override_managed: bool,
     /// Linux 桌面会话中被修改的 GSettings 或 KDE 原始值；Windows 旧状态文件缺少
     /// 此字段时按 `None` 兼容读取。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -502,6 +573,23 @@ pub(crate) fn main_window_options(bounds: Bounds<gpui::Pixels>) -> WindowOptions
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filters_vertical_hidden_and_duplicate_system_fonts() {
+        let filtered = filter_ui_font_families(vec![
+            "@Microsoft YaHei".into(),
+            ".SystemUIFont".into(),
+            "Microsoft YaHei UI".into(),
+            "microsoft yahei ui".into(),
+            "Sarasa UI SC".into(),
+            "  ".into(),
+            "Inter".into(),
+        ]);
+        assert_eq!(
+            filtered,
+            vec!["Inter", "Microsoft YaHei UI", "Sarasa UI SC"]
+        );
+    }
 
     #[test]
     fn portable_layout_uses_path_joins() {

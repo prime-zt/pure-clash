@@ -10,9 +10,10 @@ use anyhow::{Context, Result, anyhow, bail};
 use super::super::{LinuxProxySetting, LinuxSystemProxySnapshot, SystemProxySnapshot};
 
 const SCHEMA_CANDIDATES: [&str; 2] = ["org.gnome.system.proxy", "org.cinnamon.system.proxy"];
-const PROXY_KEYS: [(&str, &str); 11] = [
+const PROXY_KEYS: [(&str, &str); 12] = [
     ("", "mode"),
     ("", "use-same-proxy"),
+    ("", "ignore-hosts"),
     ("http", "host"),
     ("http", "port"),
     ("http", "use-authentication"),
@@ -81,6 +82,8 @@ pub(crate) fn capture_system_proxy() -> Result<SystemProxySnapshot> {
                 managed: true,
                 prev_enabled: false,
                 prev_server: String::new(),
+                prev_override: None,
+                override_managed: false,
                 linux: Some(LinuxSystemProxySnapshot {
                     backend: "gsettings".to_string(),
                     schema_prefix: prefix,
@@ -105,6 +108,8 @@ pub(crate) fn capture_system_proxy() -> Result<SystemProxySnapshot> {
                 managed: true,
                 prev_enabled: false,
                 prev_server: String::new(),
+                prev_override: None,
+                override_managed: false,
                 linux: Some(LinuxSystemProxySnapshot {
                     backend: "kde".to_string(),
                     schema_prefix: String::new(),
@@ -115,11 +120,13 @@ pub(crate) fn capture_system_proxy() -> Result<SystemProxySnapshot> {
     }
 }
 
-/// 将系统代理指向指定的监听端点（支持独立 http/socks 端点，未独立指定时回退到统一 server）。
+/// 将系统代理指向指定的监听端点（支持独立 http/socks 端点与绕过列表）。
 pub(crate) fn set_system_proxy_endpoints(
     http_server: &str,
     socks_server: Option<&str>,
+    bypass: &[String],
 ) -> Result<()> {
+    let linux_bypass = sanitize_linux_bypass_entries(bypass);
     match detect_desktop_kind()? {
         DesktopKind::GSettings(prefix) => {
             let (http_host, http_port) = parse_proxy_server(http_server)?;
@@ -144,6 +151,11 @@ pub(crate) fn set_system_proxy_endpoints(
 
             gsettings_set(&schema_name(&prefix, "http"), "use-authentication", "false")?;
             gsettings_set(&prefix, "use-same-proxy", "false")?;
+            gsettings_set(
+                &prefix,
+                "ignore-hosts",
+                &gvariant_string_array(&linux_bypass),
+            )?;
             gsettings_set(&prefix, "mode", "'manual'")
         }
         DesktopKind::Kde(tool) => {
@@ -163,6 +175,11 @@ pub(crate) fn set_system_proxy_endpoints(
             kde_write_config(tool, KDE_PROXY_GROUP, "httpsProxy", &http_uri)?;
             kde_write_config(tool, KDE_PROXY_GROUP, "ftpProxy", &http_uri)?;
             kde_write_config(tool, KDE_PROXY_GROUP, "socksProxy", &socks_uri)?;
+            if linux_bypass.is_empty() {
+                kde_delete_config(tool, KDE_PROXY_GROUP, "NoProxyFor")?;
+            } else {
+                kde_write_config(tool, KDE_PROXY_GROUP, "NoProxyFor", &linux_bypass.join(","))?;
+            }
 
             kde_notify_kio_reload();
             Ok(())
@@ -172,8 +189,8 @@ pub(crate) fn set_system_proxy_endpoints(
 
 /// 兼容旧接口：将全部协议指向同一个 server。
 #[allow(dead_code)]
-pub(crate) fn set_system_proxy(server: &str) -> Result<()> {
-    set_system_proxy_endpoints(server, None)
+pub(crate) fn set_system_proxy(server: &str, bypass: &[String]) -> Result<()> {
+    set_system_proxy_endpoints(server, None, bypass)
 }
 
 /// 按状态文件中的原始快照恢复全部设置；快照缺失时退回直接关闭当前桌面的系统代理。
@@ -295,6 +312,7 @@ fn kde_write_config(tool: KdeTool, group: &str, key: &str, value: &str) -> Resul
             group,
             "--key",
             key,
+            "--",
             value,
         ])
         .output()
@@ -433,6 +451,71 @@ fn gvariant_string(value: &str) -> String {
     format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
+/// 过滤 Windows 专用的 `<local>` 语法，并将 `192.168.*` 等 IPv4 段通配符规范化为标准 CIDR
+/// （GNOME `GSimpleProxyResolver` 仅对 CIDR 执行原始 IP 网段匹配，不支持 `192.168.*` 通配），
+/// 生成供 GNOME `ignore-hosts` 与 KDE `NoProxyFor` 使用的去重列表。
+fn sanitize_linux_bypass_entries(bypass: &[String]) -> Vec<String> {
+    let mut items = Vec::new();
+    for entry in bypass {
+        let trimmed = entry.trim();
+        if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("<local>")
+            || trimmed.contains(['\r', '\n', ','])
+        {
+            continue;
+        }
+        let normalized = ipv4_wildcard_to_cidr(trimmed).unwrap_or_else(|| trimmed.to_owned());
+        if !items
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(&normalized))
+        {
+            items.push(normalized);
+        }
+    }
+    items
+}
+
+/// 将 `127.*`、`10.*.*.*`、`192.168.*`、`192.168.*.*`、`192.168.1.*` 等纯数字 IPv4 前缀通配
+/// 转换为 `/8`、`/16`、`/24` CIDR；域名通配（如 `*.bing.com`）与普通主机名返回 `None` 保持原样。
+fn ipv4_wildcard_to_cidr(entry: &str) -> Option<String> {
+    let mut prefix = entry;
+    let mut wildcard_octets = 0usize;
+    while let Some(stripped) = prefix.strip_suffix(".*") {
+        prefix = stripped;
+        wildcard_octets += 1;
+    }
+    if wildcard_octets == 0 {
+        return None;
+    }
+    let octets: Vec<u8> = prefix
+        .split('.')
+        .map(|part| part.parse::<u8>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    if octets.len() + wildcard_octets > 4 {
+        return None;
+    }
+    match octets.as_slice() {
+        [a] => Some(format!("{a}.0.0.0/8")),
+        [a, b] => Some(format!("{a}.{b}.0.0/16")),
+        [a, b, c] => Some(format!("{a}.{b}.{c}.0/24")),
+        _ => None,
+    }
+}
+
+/// 格式化为 GSettings `as` 字符串数组；空数组必须带 `@as` 类型标注，否则 `gsettings set` 会报错。
+fn gvariant_string_array(items: &[String]) -> String {
+    if items.is_empty() {
+        "@as []".to_owned()
+    } else {
+        let joined = items
+            .iter()
+            .map(|item| gvariant_string(item))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("[{joined}]")
+    }
+}
+
 fn validate_kde_snapshot(snapshot: &LinuxSystemProxySnapshot) -> Result<()> {
     if snapshot.settings.is_empty() {
         bail!("Linux KDE 系统代理快照为空");
@@ -459,7 +542,10 @@ fn validate_snapshot_setting(prefix: &str, setting: &LinuxProxySetting) -> Resul
 }
 
 fn validate_snapshot(snapshot: &LinuxSystemProxySnapshot) -> Result<()> {
-    if snapshot.settings.len() != PROXY_KEYS.len() {
+    // 兼容旧版 11 键快照（尚未包含 `ignore-hosts`），避免版本升级期间崩溃自愈失败。
+    if snapshot.settings.len() != PROXY_KEYS.len()
+        && snapshot.settings.len() != PROXY_KEYS.len() - 1
+    {
         bail!("Linux 系统代理快照不完整");
     }
     for setting in &snapshot.settings {
@@ -467,13 +553,17 @@ fn validate_snapshot(snapshot: &LinuxSystemProxySnapshot) -> Result<()> {
     }
     for (suffix, key) in PROXY_KEYS {
         let schema = schema_name(&snapshot.schema_prefix, suffix);
-        if snapshot
+        let count = snapshot
             .settings
             .iter()
             .filter(|setting| setting.schema == schema && setting.key == key)
-            .count()
-            != 1
-        {
+            .count();
+        let allowed_count = if suffix.is_empty() && key == "ignore-hosts" {
+            count <= 1
+        } else {
+            count == 1
+        };
+        if !allowed_count {
             bail!("Linux 系统代理快照不完整或包含重复设置");
         }
     }
@@ -513,6 +603,37 @@ mod tests {
     }
 
     #[test]
+    fn formats_linux_bypass_entries_without_windows_local_token() {
+        let items = sanitize_linux_bypass_entries(&[
+            "localhost".into(),
+            "LOCALHOST".into(),
+            "<local>".into(),
+            "127.*".into(),
+            "10.*.*.*".into(),
+            "192.168.*".into(),
+            "192.168.*.*".into(),
+            "192.168.1.*".into(),
+            "*.bing.com".into(),
+        ]);
+        assert_eq!(
+            items,
+            vec![
+                "localhost",
+                "127.0.0.0/8",
+                "10.0.0.0/8",
+                "192.168.0.0/16",
+                "192.168.1.0/24",
+                "*.bing.com"
+            ]
+        );
+        assert_eq!(
+            gvariant_string_array(&items),
+            "['localhost', '127.0.0.0/8', '10.0.0.0/8', '192.168.0.0/16', '192.168.1.0/24', '*.bing.com']"
+        );
+        assert_eq!(gvariant_string_array(&[]), "@as []");
+    }
+
+    #[test]
     fn rejects_incomplete_or_duplicate_snapshots_before_restore() {
         let snapshot = LinuxSystemProxySnapshot {
             backend: "gsettings".into(),
@@ -528,8 +649,15 @@ mod tests {
         };
         assert!(validate_snapshot(&snapshot).is_ok());
 
+        // 缺少 `ignore-hosts` 的旧版 11 键快照仍应通过校验。
+        let mut legacy = snapshot.clone();
+        legacy
+            .settings
+            .retain(|setting| setting.key != "ignore-hosts");
+        assert!(validate_snapshot(&legacy).is_ok());
+
         let mut incomplete = snapshot.clone();
-        incomplete.settings.pop();
+        incomplete.settings.retain(|setting| setting.key != "mode");
         assert!(validate_snapshot(&incomplete).is_err());
 
         let mut duplicate = snapshot;
@@ -566,7 +694,7 @@ mod tests {
     #[ignore = "会短暂修改当前桌面会话的系统代理"]
     fn linux_system_proxy_roundtrip() {
         let snapshot = capture_system_proxy().expect("应捕获系统代理");
-        set_system_proxy("127.0.0.1:7899").expect("应设置系统代理");
+        set_system_proxy("127.0.0.1:7899", &["localhost".into()]).expect("应设置系统代理");
         restore_system_proxy(&snapshot).expect("应恢复系统代理");
         let restored = capture_system_proxy().expect("应再次捕获系统代理");
         assert_eq!(

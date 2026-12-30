@@ -21,18 +21,20 @@ struct ProfileDrag {
 
 impl Render for ProfileDrag {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_3()
-            .py_2()
-            .max_w(px(320.0))
-            .rounded_md()
-            .bg(self.palette.surface)
-            .border_1()
-            .border_color(self.palette.accent)
-            .shadow_md()
-            .text_sm()
-            .text_color(self.palette.text)
-            .child(div().truncate().child(self.name.clone()))
+        crate::platform::apply_ui_font(
+            div()
+                .px_3()
+                .py_2()
+                .max_w(px(320.0))
+                .rounded_md()
+                .bg(self.palette.surface)
+                .border_1()
+                .border_color(self.palette.accent)
+                .shadow_md()
+                .text_sm()
+                .text_color(self.palette.text)
+                .child(div().truncate().child(self.name.clone())),
+        )
     }
 }
 

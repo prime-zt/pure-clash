@@ -34,6 +34,8 @@ pub(crate) struct LocalBaseline {
     pub(crate) tun_enable: bool,
     /// TUN 虚拟网卡协议栈；由 app.json 对齐到基线，开启 TUN 时注入 `tun.stack`。
     pub(crate) tun_stack: TunStack,
+    /// TUN 路由排除网段列表；由 app.json 对齐到基线，开启 TUN 且非空时注入 `tun.route-exclude-address`。
+    pub(crate) tun_route_exclude_address: Vec<String>,
     /// 强制进程匹配开关；开启时向 runtime 注入 `find-process-mode: always`，
     /// 由 app.json 的开关在启动时对齐到基线。
     pub(crate) find_process_always: bool,
@@ -67,6 +69,7 @@ pub(crate) fn ensure_baseline(paths: &AppPaths) -> Result<LocalBaseline> {
         secret: Uuid::new_v4().to_string(),
         tun_enable: false,
         tun_stack: TunStack::default(),
+        tun_route_exclude_address: Vec::new(),
         find_process_always: false,
         listeners: Vec::new(),
     };
@@ -128,10 +131,31 @@ impl LocalBaseline {
         )
     }
 
-    /// 序列化为 YAML 文本；secret 随文件落盘，调用方不得写日志。
+    /// 序列化为 `local.yaml` 文本；secret 随文件落盘，调用方不得写日志。
+    ///
+    /// 与 `merge_runtime` 不同：即使 `tun_enable == false`，`local.yaml` 也保留 `tun.stack`
+    /// 与非空 `tun.route-exclude-address`，确保基线文件往返无损，避免每次启动重复判定为脏并重写。
     fn to_yaml(&self) -> String {
         let mut mapping = Mapping::new();
         self.insert_baseline_fields(&mut mapping);
+        if !self.tun_enable
+            && let Some(tun) = mapping
+                .get_mut(Value::from("tun"))
+                .and_then(Value::as_mapping_mut)
+        {
+            tun.insert(Value::from("stack"), Value::from(self.tun_stack.as_str()));
+            if !self.tun_route_exclude_address.is_empty() {
+                tun.insert(
+                    Value::from("route-exclude-address"),
+                    Value::Sequence(
+                        self.tun_route_exclude_address
+                            .iter()
+                            .map(|cidr| Value::from(cidr.as_str()))
+                            .collect(),
+                    ),
+                );
+            }
+        }
         serde_yaml::to_string(&Value::Mapping(mapping)).expect("基线配置序列化不应失败")
     }
 
@@ -182,7 +206,7 @@ impl LocalBaseline {
             tun.insert(Value::from("auto-detect-interface"), Value::from(true));
             tun.insert(
                 Value::from("dns-hijack"),
-                // 显式接管两种协议；1.19.34 内核会去掉协议前缀后统一匹配端口。
+                // 显式接管两种协议；1.19.36 内核会去掉协议前缀后统一匹配端口。
                 Value::Sequence(vec![
                     Value::from("udp://any:53"),
                     Value::from("tcp://any:53"),
@@ -192,6 +216,17 @@ impl LocalBaseline {
                 tun.insert(
                     Value::from("inet6-address"),
                     Value::Sequence(vec![Value::from(address)]),
+                );
+            }
+            if !self.tun_route_exclude_address.is_empty() {
+                tun.insert(
+                    Value::from("route-exclude-address"),
+                    Value::Sequence(
+                        self.tun_route_exclude_address
+                            .iter()
+                            .map(|cidr| Value::from(cidr.as_str()))
+                            .collect(),
+                    ),
                 );
             }
         }
@@ -361,6 +396,19 @@ fn parse_baseline(content: &str) -> Result<LocalBaseline> {
         .and_then(Value::as_str)
         .and_then(TunStack::from_str)
         .unwrap_or_default();
+    let tun_route_exclude_address = mapping
+        .get(Value::from("tun"))
+        .and_then(|tun| tun.get("route-exclude-address"))
+        .and_then(Value::as_sequence)
+        .map(|seq| {
+            seq.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
     // find-process-mode 仅在显式为 always 时视为开启；其余值（含缺失）关闭。
     let find_process_always = mapping
         .get(Value::from("find-process-mode"))
@@ -420,6 +468,7 @@ fn parse_baseline(content: &str) -> Result<LocalBaseline> {
         secret: secret.to_owned(),
         tun_enable,
         tun_stack,
+        tun_route_exclude_address,
         find_process_always,
         listeners,
     })
@@ -695,6 +744,7 @@ mod tests {
             secret: "test-secret".to_owned(),
             tun_enable: false,
             tun_stack: TunStack::default(),
+            tun_route_exclude_address: Vec::new(),
             find_process_always: false,
             listeners: Vec::new(),
         }
@@ -945,6 +995,65 @@ proxy-groups:
         // 基线文件序列化往返保留 TUN 开关。
         let roundtrip = parse_baseline(&enabled.to_yaml()).expect("基线往返应成功");
         assert_eq!(roundtrip, enabled);
+    }
+
+    #[test]
+    fn tun_route_exclude_address_roundtrips_and_validates_with_kernel() {
+        let mut local = baseline();
+        local.tun_route_exclude_address = vec![
+            "192.168.0.0/16".to_owned(),
+            "10.0.0.1/32".to_owned(),
+            "fc00::/7".to_owned(),
+        ];
+
+        // TUN 关闭时合并产物不得输出 route-exclude-address，但 local.yaml 基线往返必须保留。
+        local.tun_enable = false;
+        local.tun_stack = TunStack::Gvisor;
+        let disabled: Value =
+            serde_yaml::from_str(&merge_runtime("rules: []\n", &local).unwrap()).unwrap();
+        assert!(disabled["tun"].get("route-exclude-address").is_none());
+        let disabled_roundtrip =
+            parse_baseline(&local.to_yaml()).expect("TUN 关闭时基线往返应完整保留协议栈与排除网段");
+        assert_eq!(disabled_roundtrip.tun_stack, TunStack::Gvisor);
+        assert_eq!(
+            disabled_roundtrip.tun_route_exclude_address,
+            local.tun_route_exclude_address
+        );
+
+        // TUN 开启且配置为空列表时也不输出多余字段。
+        local.tun_enable = true;
+        let mut empty_local = local.clone();
+        empty_local.tun_route_exclude_address.clear();
+        let empty_merged: Value =
+            serde_yaml::from_str(&merge_runtime("rules: []\n", &empty_local).unwrap()).unwrap();
+        assert!(empty_merged["tun"].get("route-exclude-address").is_none());
+
+        // TUN 开启且含排除网段时，基线往返与运行时合并均应保留，且通过随包内核 `-t` 校验。
+        let parsed = parse_baseline(&local.to_yaml()).expect("含路由排除的基线应可往返解析");
+        assert_eq!(
+            parsed.tun_route_exclude_address,
+            local.tun_route_exclude_address
+        );
+
+        let runtime = merge_runtime("rules:\n- MATCH,DIRECT\n", &local).unwrap();
+        let merged: Value = serde_yaml::from_str(&runtime).unwrap();
+        let excludes: Vec<&str> = merged["tun"]["route-exclude-address"]
+            .as_sequence()
+            .expect("TUN 启用时应输出 route-exclude-address 列表")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(excludes, vec!["192.168.0.0/16", "10.0.0.1/32", "fc00::/7"]);
+
+        let root = std::env::temp_dir().join(format!("pure-clash-tun-exclude-{}", Uuid::new_v4()));
+        let mut paths = AppPaths::portable(&root);
+        paths.kernel_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("kernel");
+        fs::create_dir_all(&paths.mihomo_config_dir).unwrap();
+        fs::create_dir_all(&paths.mihomo_data_dir).unwrap();
+        let version = env!("PURE_CLASH_DEFAULT_MIHOMO_VERSION");
+        validate_kernel_config(&paths, version, &runtime)
+            .expect("含 route-exclude-address 的 TUN 配置应通过锁定内核 -t 校验");
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

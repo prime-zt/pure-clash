@@ -93,6 +93,11 @@ impl TextInput {
         &self.content
     }
 
+    /// 是否处于输入法预编辑（IME composition）状态；预编辑期间的回车用于上屏，不应触发表单提交。
+    pub(crate) fn has_marked_text(&self) -> bool {
+        self.marked_range.is_some()
+    }
+
     /// 以程序方式整体替换内容（如打开行内编辑器时回填现有值）；
     /// 光标与选区归零，清除 IME 标记，并使布局缓存失效。
     pub(crate) fn set_content(&mut self, content: String, cx: &mut Context<Self>) {

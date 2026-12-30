@@ -1,0 +1,61 @@
+{
+  "version": "1.19.36",
+  "source_url": "https://github.com/MetaCubeX/mihomo/tree/v1.19.36",
+  "license": "GPL-3.0",
+  "license_url": "https://raw.githubusercontent.com/MetaCubeX/mihomo/v1.19.36/LICENSE",
+  "license_sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+  "targets": {
+    "windows-amd64": {
+      "platform": "windows",
+      "architecture": "amd64",
+      "build": "compatible",
+      "binary": "pc-mihomo.exe",
+      "archive": "mihomo-windows-amd64-compatible-v1.19.36.zip",
+      "archive_size": 24858510,
+      "archive_sha256": "db4f54de11ebc2e8dcfeb1fe5bee722a4cdcafe66c5f79fc652a55ad98911609",
+      "binary_size": 67561984,
+      "binary_sha256": "b52a72e207ada0074425e75e7bdf8c0cfdf30d5db507a6d9bc52acd7efa1a74b",
+      "wintun": {
+        "version": "0.14.1",
+        "file": "wintun.dll",
+        "source_url": "https://www.wintun.net/builds/wintun-0.14.1.zip",
+        "archive_sha256": "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51",
+        "file_size": 427552,
+        "file_sha256": "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce"
+      }
+    },
+    "linux-amd64": {
+      "platform": "linux",
+      "architecture": "amd64",
+      "build": "default",
+      "binary": "pc-mihomo",
+      "archive": "mihomo-linux-amd64-v1.19.36.gz",
+      "archive_size": 25122169,
+      "archive_sha256": "05b3d60ccfd828ce62f5b70e1e24f15b8e4cda312e4795d82775ed3ce0c0ffcf",
+      "binary_size": 68096126,
+      "binary_sha256": "63e07c9ba9de49c6f5433bfeb4690a4b79e7542f1c8f50f14d708b3399fbeff9"
+    },
+    "macos-amd64": {
+      "platform": "macos",
+      "architecture": "amd64",
+      "build": "compatible",
+      "binary": "pc-mihomo",
+      "archive": "mihomo-darwin-amd64-compatible-v1.19.36.gz",
+      "archive_size": 24635401,
+      "archive_sha256": "36cd7990fe964a73fc17d0cfa7faf95e29e2d4cdfbd7c810bdb395f3e34c3f63",
+      "binary_size": 67195168,
+      "binary_sha256": "4bdfa50e6260f0a72618efc580674a3d9367bc81ee3d5ebba0ed02a4c400537f"
+    },
+    "macos-aarch64": {
+      "platform": "macos",
+      "architecture": "aarch64",
+      "build": "default",
+      "binary": "pc-mihomo",
+      "archive": "mihomo-darwin-arm64-v1.19.36.gz",
+      "archive_size": 22903729,
+      "archive_sha256": "49ef7ee8877093f645c1c3b233af7846411591fca2c02c95e9626ae558536acb",
+      "binary_size": 62707602,
+      "binary_sha256": "ab7097e9c93227b6f60db8640b3a5057d87e6120ccaaced8f3a4f2381569618d"
+    }
+  }
+}

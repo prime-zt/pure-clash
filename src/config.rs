@@ -13,6 +13,160 @@ fn default_mihomo_version() -> String {
     env!("PURE_CLASH_DEFAULT_MIHOMO_VERSION").to_owned()
 }
 
+/// 规范化用户指定的界面字体名：去首尾空白，空串或含控制字符时视为回退系统默认。
+pub(crate) fn normalize_font_family(value: Option<&str>) -> Option<String> {
+    let trimmed = value?.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// 系统代理默认绕过列表：按目标平台原生语法覆盖回环与常见私网网段，
+/// Windows 使用 WinINet 通配符与 `<local>`，Linux 使用 GIO/KDE 原生支持的 CIDR 与 `::1`。
+pub(crate) fn default_system_proxy_bypass() -> Vec<String> {
+    let defaults: &[&str] = if cfg!(target_os = "windows") {
+        &[
+            "localhost",
+            "127.*",
+            "10.*",
+            "172.16.*",
+            "172.17.*",
+            "172.18.*",
+            "172.19.*",
+            "172.20.*",
+            "172.21.*",
+            "172.22.*",
+            "172.23.*",
+            "172.24.*",
+            "172.25.*",
+            "172.26.*",
+            "172.27.*",
+            "172.28.*",
+            "172.29.*",
+            "172.30.*",
+            "172.31.*",
+            "192.168.*",
+            "<local>",
+        ]
+    } else {
+        &[
+            "localhost",
+            "127.0.0.0/8",
+            "10.0.0.0/8",
+            "172.16.0.0/12",
+            "192.168.0.0/16",
+            "::1",
+        ]
+    };
+    defaults.iter().map(|entry| (*entry).to_owned()).collect()
+}
+
+/// TUN 路由排除的一键常用局域网 CIDR 预设（RFC 1918 私网 + IPv6 ULA），
+/// 默认列表仍保持空以不改变既有 TUN 路由行为，由用户按需显式填入。
+pub(crate) const COMMON_LAN_TUN_EXCLUDES: [&str; 4] =
+    ["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "fc00::/7"];
+
+/// TUN 路由排除输入解析错误；由界面层按当前语言转换为可读提示。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TunExcludeParseError {
+    Empty,
+    InvalidCidr(String),
+}
+
+/// 解析用户输入的 TUN 路由排除条目（对应 Mihomo `tun.route-exclude-address`）。
+///
+/// 支持分号、逗号或空白分隔一次输入多项；合法 CIDR 规范化保留，裸 IPv4/IPv6 自动补全
+/// `/32` 或 `/128` 以满足 Mihomo `netip.ParsePrefix` 要求，域名及其他非法输入直接拒绝。
+pub(crate) fn parse_tun_route_exclude_entries(
+    raw: &str,
+) -> std::result::Result<Vec<String>, TunExcludeParseError> {
+    use std::net::IpAddr;
+
+    let mut entries = Vec::new();
+    for token in raw.split(|ch: char| ch == ';' || ch == ',' || ch.is_whitespace()) {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let normalized = if let Some((ip_str, prefix_str)) = trimmed.split_once('/') {
+            let ip: IpAddr = ip_str
+                .parse()
+                .map_err(|_| TunExcludeParseError::InvalidCidr(trimmed.to_owned()))?;
+            let max_prefix = match ip {
+                IpAddr::V4(_) => 32,
+                IpAddr::V6(_) => 128,
+            };
+            let prefix: u8 = prefix_str
+                .parse()
+                .ok()
+                .filter(|&bits| bits <= max_prefix)
+                .ok_or_else(|| TunExcludeParseError::InvalidCidr(trimmed.to_owned()))?;
+            format!("{ip}/{prefix}")
+        } else {
+            let ip: IpAddr = trimmed
+                .parse()
+                .map_err(|_| TunExcludeParseError::InvalidCidr(trimmed.to_owned()))?;
+            let prefix = match ip {
+                IpAddr::V4(_) => 32,
+                IpAddr::V6(_) => 128,
+            };
+            format!("{ip}/{prefix}")
+        };
+        if !entries
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(&normalized))
+        {
+            entries.push(normalized);
+        }
+    }
+    if entries.is_empty() {
+        return Err(TunExcludeParseError::Empty);
+    }
+    Ok(entries)
+}
+
+/// 系统代理绕过输入解析错误；由界面层按当前语言转换为可读提示。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum BypassParseError {
+    Empty,
+    TooLong(String),
+    InvalidChars(String),
+}
+
+/// 解析用户输入的系统代理绕过条目：支持按分号、逗号或空白一次添加多项，
+/// 拒绝控制字符、引号与反斜杠，避免破坏 Windows 注册表或 Linux GSettings/KDE 语法。
+pub(crate) fn parse_system_proxy_bypass_entries(
+    raw: &str,
+) -> std::result::Result<Vec<String>, BypassParseError> {
+    let mut entries = Vec::new();
+    for token in raw.split(|ch: char| ch == ';' || ch == ',' || ch.is_whitespace()) {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.len() > 255 {
+            return Err(BypassParseError::TooLong(trimmed.to_owned()));
+        }
+        if trimmed
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '\'' | '"' | '\\'))
+        {
+            return Err(BypassParseError::InvalidChars(trimmed.to_owned()));
+        }
+        if !entries
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(trimmed))
+        {
+            entries.push(trimmed.to_owned());
+        }
+    }
+    if entries.is_empty() {
+        return Err(BypassParseError::Empty);
+    }
+    Ok(entries)
+}
+
 /// 应用支持的界面语言；JSON 使用稳定的 BCP-47 风格标识保存。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Language {
@@ -196,14 +350,25 @@ pub(crate) struct AppConfig {
     pub(crate) theme_preset: ThemePreset,
     /// 界面语言，可选值为 `zh-CN` 或 `en-US`，默认为 `zh-CN`。
     pub(crate) language: Language,
+    /// 自定义界面字体家族名；`None` 表示自动跟随平台默认无衬线字体。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) font_family: Option<String>,
     /// 强制为每条连接匹配发起进程（注入 `find-process-mode: always`）；
     /// 关闭时不注入，使用内核默认行为。开关以此文件为唯一事实来源。
     pub(crate) find_process_always: bool,
     /// TUN 虚拟网卡协议栈；以此文件为唯一事实来源，默认 `mips`，开启 TUN 时写入运行时配置。
     pub(crate) tun_stack: TunStack,
+    /// TUN 路由排除网段列表（仅支持 IP/CIDR，开启 TUN 时注入 Mihomo `tun.route-exclude-address`）；
+    /// 默认为空列表，不改变既有 TUN 路由策略。
+    #[serde(default)]
+    pub(crate) tun_route_exclude_address: Vec<String>,
     /// 是否在启动与内核就绪后自动开启系统代理；随用户在界面手动开启/关闭而持久化。
     #[serde(default)]
     pub(crate) system_proxy: bool,
+    /// 系统代理模式下绕过本机代理的域名、IP 与网段列表（仅作用于系统代理，不影响 TUN）。
+    /// 旧配置缺少该字段时自动填入默认局域网/回环绕过列表；显式清空为空数组则原样保留。
+    #[serde(default = "default_system_proxy_bypass")]
+    pub(crate) system_proxy_bypass: Vec<String>,
     /// 自定义入站监听列表；支持为各端口单独设置协议类型与规则模式。
     #[serde(default)]
     pub(crate) listeners: Vec<CustomListener>,
@@ -224,9 +389,12 @@ impl Default for AppConfig {
             theme: Theme::default(),
             theme_preset: ThemePreset::default(),
             language: Language::default(),
+            font_family: None,
             find_process_always: false,
             tun_stack: TunStack::default(),
+            tun_route_exclude_address: Vec::new(),
             system_proxy: false,
+            system_proxy_bypass: default_system_proxy_bypass(),
             listeners: Vec::new(),
             profiles: Vec::new(),
             active_profile: None,
@@ -332,6 +500,12 @@ fn load_or_create_with_paths(paths: AppPaths) -> Result<LoadedConfig> {
     }
     if config.bundled_mihomo_version.as_deref() != Some(&bundled_version) {
         config.bundled_mihomo_version = Some(bundled_version);
+        config_changed = true;
+    }
+    // 归一化手工编辑写入的字体名称（去首尾空白，过滤空串或控制字符），避免界面状态与实际生效字体不一致。
+    let normalized_font = normalize_font_family(config.font_family.as_deref());
+    if config.font_family != normalized_font {
+        config.font_family = normalized_font;
         config_changed = true;
     }
     if config_changed {
@@ -603,6 +777,139 @@ mod tests {
         let fallback = load_or_create_in(&root).expect("未知主题预设应安全回退");
         assert_eq!(fallback.config.theme, Theme::Dark);
         assert_eq!(fallback.config.theme_preset, ThemePreset::Default);
+
+        fs::remove_dir_all(root).expect("应清理测试目录");
+    }
+
+    #[test]
+    fn system_proxy_bypass_defaults_validates_and_preserves_empty_list() {
+        let root = test_dir("proxy-bypass");
+        fs::create_dir_all(root.join("config")).expect("应创建配置目录");
+        // 旧版配置未包含该字段时应自动补齐默认局域网绕过项。
+        fs::write(root.join("config/app.json"), "{}\n").expect("应写入旧版配置");
+        let mut loaded = load_or_create_in(&root).expect("应读取旧版配置");
+        assert!(
+            loaded
+                .config
+                .system_proxy_bypass
+                .contains(&"localhost".to_owned())
+        );
+        if cfg!(target_os = "windows") {
+            assert!(
+                loaded
+                    .config
+                    .system_proxy_bypass
+                    .contains(&"<local>".to_owned())
+            );
+        } else {
+            assert!(
+                loaded
+                    .config
+                    .system_proxy_bypass
+                    .contains(&"127.0.0.0/8".to_owned())
+            );
+        }
+
+        let parsed =
+            parse_system_proxy_bypass_entries("*.bing.com; *.BING.com, 192.168.10.* \n 10.0.0.0/8")
+                .expect("应解析多分隔符输入");
+        assert_eq!(parsed, vec!["*.bing.com", "192.168.10.*", "10.0.0.0/8"]);
+        assert!(parse_system_proxy_bypass_entries("   ;; , ").is_err());
+        assert!(parse_system_proxy_bypass_entries("bad'quote.com").is_err());
+
+        // 用户显式清空绕过列表后重新加载不应被默认值覆盖。
+        loaded.config.system_proxy_bypass.clear();
+        loaded
+            .config
+            .save(&loaded.paths.config_file)
+            .expect("应保存空绕过列表");
+        let reloaded = load_or_create_in(&root).expect("应重新读取空绕过列表");
+        assert!(reloaded.config.system_proxy_bypass.is_empty());
+
+        fs::remove_dir_all(root).expect("应清理测试目录");
+    }
+
+    #[test]
+    fn tun_route_exclude_parses_cidrs_normalizes_bare_ips_and_rejects_domains() {
+        let parsed = parse_tun_route_exclude_entries(
+            "192.168.0.0/16; 10.0.0.1, 2001:db8::1 \n fc00::/7 192.168.0.0/16",
+        )
+        .expect("应解析 IPv4/IPv6 CIDR 并为裸 IP 自动补全掩码");
+        assert_eq!(
+            parsed,
+            vec![
+                "192.168.0.0/16",
+                "10.0.0.1/32",
+                "2001:db8::1/128",
+                "fc00::/7",
+            ]
+        );
+        assert_eq!(
+            parse_tun_route_exclude_entries("  ; , "),
+            Err(TunExcludeParseError::Empty)
+        );
+        assert_eq!(
+            parse_tun_route_exclude_entries("*.bing.com"),
+            Err(TunExcludeParseError::InvalidCidr("*.bing.com".to_owned()))
+        );
+        assert_eq!(
+            parse_tun_route_exclude_entries("192.168.1.0/33"),
+            Err(TunExcludeParseError::InvalidCidr(
+                "192.168.1.0/33".to_owned()
+            ))
+        );
+        assert_eq!(
+            parse_tun_route_exclude_entries("fc00::/129"),
+            Err(TunExcludeParseError::InvalidCidr("fc00::/129".to_owned()))
+        );
+
+        let root = test_dir("tun-exclude");
+        let mut loaded = load_or_create_in(&root).expect("应完成配置初始化");
+        assert!(loaded.config.tun_route_exclude_address.is_empty());
+
+        loaded.config.tun_route_exclude_address = parsed.clone();
+        loaded
+            .config
+            .save(&loaded.paths.config_file)
+            .expect("应保存 TUN 路由排除配置");
+        let reloaded = load_or_create_in(&root).expect("应重新读取 TUN 路由排除配置");
+        assert_eq!(reloaded.config.tun_route_exclude_address, parsed);
+
+        fs::remove_dir_all(root).expect("应清理测试目录");
+    }
+
+    #[test]
+    fn font_family_persists_and_defaults_to_none() {
+        assert_eq!(normalize_font_family(None), None);
+        assert_eq!(normalize_font_family(Some("   ")), None);
+        assert_eq!(normalize_font_family(Some("Bad\nFont")), None);
+        assert_eq!(
+            normalize_font_family(Some("  Sarasa UI SC  ")),
+            Some("Sarasa UI SC".to_owned())
+        );
+
+        let root = test_dir("font-family");
+        let mut loaded = load_or_create_in(&root).expect("应完成配置初始化");
+        assert_eq!(loaded.config.font_family, None);
+
+        loaded.config.font_family = Some("  Noto Sans CJK SC  ".to_owned());
+        loaded
+            .config
+            .save(&loaded.paths.config_file)
+            .expect("应保存自定义字体配置");
+        let reloaded = load_or_create_in(&root).expect("应重新读取自定义字体配置");
+        assert_eq!(
+            reloaded.config.font_family.as_deref(),
+            Some("Noto Sans CJK SC")
+        );
+
+        loaded.config.font_family = Some("   ".to_owned());
+        loaded
+            .config
+            .save(&loaded.paths.config_file)
+            .expect("应保存空白字体配置");
+        let cleared = load_or_create_in(&root).expect("空白字体配置应归一化为 None");
+        assert_eq!(cleared.config.font_family, None);
 
         fs::remove_dir_all(root).expect("应清理测试目录");
     }

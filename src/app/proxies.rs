@@ -4,7 +4,10 @@ use gpui::{AnyElement, Context, SharedString, Styled, div, px};
 use rust_i18n::t;
 
 use super::*;
-use crate::assets::{ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_CIRCLE_CHECK, ICON_GIT_BRANCH};
+use crate::assets::{
+    ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_CIRCLE_CHECK, ICON_GIT_BRANCH, ICON_SEARCH,
+    ICON_WINDOW_CLOSE,
+};
 use crate::mihomo::controller::{GroupSnapshot, NodeSnapshot};
 use crate::theme::{FontWeightExt, Palette};
 
@@ -84,6 +87,28 @@ pub(super) fn render_proxies(
 ) -> AnyElement {
     // 配置更新与模式切换共用互斥，避免热重载把新模式覆盖回旧值。
     let mode_available = app.mihomo_running() && !app.profile_actions_locked();
+    let query = app.proxies_search.read(cx).content().to_owned();
+    let tokens = parse_proxy_search_tokens(&query);
+    let has_query = !tokens.is_empty();
+    let show_groups = !app.groups.is_empty() && app.mode != ProxyMode::Direct;
+
+    let mut matched_groups: Vec<(usize, &GroupSnapshot, Vec<usize>)> = Vec::new();
+    let mut matched_nodes_total = 0usize;
+    if show_groups && has_query {
+        for (index, group) in app.groups.iter().enumerate() {
+            let indices = filtered_ordered_node_indices(
+                &group.nodes,
+                &tokens,
+                app.node_sort_by_delay,
+                |node| app.node_delay(node).flatten(),
+            );
+            if !indices.is_empty() {
+                matched_nodes_total += indices.len();
+                matched_groups.push((index, group, indices));
+            }
+        }
+    }
+
     div()
         .p_6()
         .when_some(app.proxy_error.as_ref(), |page, error| {
@@ -218,16 +243,184 @@ pub(super) fn render_proxies(
             // 直连模式不经过任何代理节点，分组列表没有操作意义，展示提示。
             vec![direct_mode_hint(palette)]
         } else {
-            app.groups
-                .iter()
-                .enumerate()
-                .map(|(index, group)| {
-                    let expanded = app.group_expanded(group);
-                    let rendered = app.group_rendered_count(group);
-                    proxy_group_panel(index, group, expanded, rendered, app, palette, cx)
-                })
-                .collect()
+            let mut body = vec![proxies_search_bar(
+                app,
+                &query,
+                has_query,
+                matched_nodes_total,
+                matched_groups.len(),
+                palette,
+                cx,
+            )];
+            if has_query {
+                if matched_groups.is_empty() {
+                    body.push(proxies_filter_empty(palette, cx));
+                } else {
+                    body.push(
+                        div()
+                            .mt_3()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .children(matched_groups.into_iter().map(|(index, group, indices)| {
+                                let expanded = app.group_expanded_in_search(group);
+                                let rendered = app.group_rendered_count(group);
+                                proxy_group_panel(
+                                    index,
+                                    group,
+                                    expanded,
+                                    rendered,
+                                    Some(&indices),
+                                    app,
+                                    palette,
+                                    cx,
+                                )
+                            }))
+                            .into_any_element(),
+                    );
+                }
+            } else {
+                body.push(
+                    div()
+                        .mt_3()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .children(app.groups.iter().enumerate().map(|(index, group)| {
+                            let expanded = app.group_expanded(group);
+                            let rendered = app.group_rendered_count(group);
+                            proxy_group_panel(
+                                index, group, expanded, rendered, None, app, palette, cx,
+                            )
+                        }))
+                        .into_any_element(),
+                );
+            }
+            body
         })
+        .into_any_element()
+}
+
+/// 代理页节点搜索栏：输入关键词实时跨组筛选节点名称与协议，并显示匹配计数。
+fn proxies_search_bar(
+    app: &PureClash,
+    query: &str,
+    has_query: bool,
+    matched_nodes: usize,
+    matched_groups: usize,
+    palette: Palette,
+    cx: &mut Context<PureClash>,
+) -> AnyElement {
+    let summary = if has_query {
+        t!(
+            "proxy.search_summary",
+            nodes = matched_nodes,
+            groups = matched_groups
+        )
+        .into_owned()
+    } else {
+        t!("proxy.groups_total", count = app.groups.len()).into_owned()
+    };
+
+    div()
+        .mt_4()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(
+            div()
+                .flex_1()
+                .max_w(px(360.0))
+                .h(px(32.0))
+                .px_2p5()
+                .rounded_sm()
+                .bg(palette.surface)
+                .border_1()
+                .border_color(palette.border)
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(icon(ICON_SEARCH, palette.muted, 14.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_color(palette.text)
+                        .child(app.proxies_search.clone()),
+                )
+                .when(!query.is_empty(), |bar| {
+                    bar.child(
+                        div()
+                            .id("proxies-search-clear")
+                            .size(px(20.0))
+                            .rounded_sm()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|style| style.bg(palette.surface_alt))
+                            .child(icon(ICON_WINDOW_CLOSE, palette.muted, 11.0))
+                            .on_click(cx.listener(|this, _, _, cx| this.clear_proxies_search(cx))),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_xs()
+                .text_color(palette.muted)
+                .child(summary),
+        )
+        .into_any_element()
+}
+
+/// 搜索无匹配节点时的空态卡片，提供一键清空筛选入口。
+fn proxies_filter_empty(palette: Palette, cx: &mut Context<PureClash>) -> AnyElement {
+    div()
+        .mt_3()
+        .p_8()
+        .rounded_md()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_2()
+        .bg(palette.surface)
+        .border_1()
+        .border_color(palette.border)
+        .child(
+            div()
+                .text_sm()
+                .text_color(palette.text)
+                .child(tr("proxy.search_empty")),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(palette.muted)
+                .child(tr("proxy.search_empty_hint")),
+        )
+        .child(
+            div()
+                .id("proxies-empty-clear-search")
+                .mt_1()
+                .h(px(28.0))
+                .px_3()
+                .rounded_sm()
+                .bg(palette.surface_alt)
+                .border_1()
+                .border_color(palette.border)
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .text_xs()
+                .text_color(palette.accent)
+                .hover(|style| style.bg(palette.accent_soft))
+                .child(tr("proxy.clear_search"))
+                .on_click(cx.listener(|this, _, _, cx| this.clear_proxies_search(cx))),
+        )
         .into_any_element()
 }
 
@@ -315,10 +508,12 @@ fn proxy_group_panel(
     group: &GroupSnapshot,
     expanded: bool,
     rendered: usize,
+    filtered_indices: Option<&[usize]>,
     app: &PureClash,
     palette: Palette,
     cx: &mut Context<PureClash>,
 ) -> AnyElement {
+    let searching = filtered_indices.is_some();
     let group_name = group.name.clone();
     let test_name = group.name.clone();
     let more_source = group.name.clone();
@@ -326,6 +521,15 @@ fn proxy_group_panel(
         .nodes
         .iter()
         .any(|node| app.delay_testing.contains(&node.name));
+    let nodes_count_label = match filtered_indices {
+        Some(indices) => t!(
+            "proxy.nodes_filtered",
+            matched = indices.len().to_string(),
+            total = group.nodes.len().to_string()
+        )
+        .into_owned(),
+        None => t!("proxy.nodes", count = group.nodes.len().to_string()).into_owned(),
+    };
     div()
         .p_4()
         .rounded_md()
@@ -341,7 +545,11 @@ fn proxy_group_panel(
                 .cursor_pointer()
                 // 整个标题栏（含空白、当前节点、数量和箭头）都可展开/收起。
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.toggle_group_expanded(group_name.clone(), cx)
+                    if searching {
+                        this.toggle_group_expanded_in_search(group_name.clone(), cx);
+                    } else {
+                        this.toggle_group_expanded(group_name.clone(), cx);
+                    }
                 }))
                 .child(
                     div()
@@ -412,9 +620,12 @@ fn proxy_group_panel(
                                 .tooltip(node_name_tooltip(group.now.clone(), palette))
                                 .child(group.now.clone())
                         }))
-                        .child(div().text_xs().text_color(palette.muted).child(
-                            t!("proxy.nodes", count = group.nodes.len().to_string()).into_owned(),
-                        ))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(palette.muted)
+                                .child(nodes_count_label),
+                        )
                         .child(icon(
                             if expanded {
                                 ICON_CHEVRON_DOWN
@@ -429,11 +640,15 @@ fn proxy_group_panel(
         // 折叠时不渲染节点行；展开时按页渲染普通网格，剩余节点通过
         // “显示更多”加载，单次布局量有硬上界，滚动只保留页面一层。
         .children(expanded.then(|| {
-            let rendered = rendered.min(group.nodes.len());
-            // 先对整个分组排序再分页，确保最快节点即使原本在后续页也能显示在首页。
-            let indices = ordered_node_indices(&group.nodes, app.node_sort_by_delay, |node| {
-                app.node_delay(node).flatten()
-            });
+            // 搜索态复用外层已筛选排序的下标；常规态延迟到展开时再排序，避免折叠大组白算。
+            let indices = match filtered_indices {
+                Some(indices) => indices.to_vec(),
+                None => ordered_node_indices(&group.nodes, app.node_sort_by_delay, |node| {
+                    app.node_delay(node).flatten()
+                }),
+            };
+            let total_visible = indices.len();
+            let rendered = rendered.min(total_visible);
             let mut list = div().mt_3().child(
                 // 所有节点共用等宽列（minmax(0, 1fr)），避免逐行 Flex 被长名称
                 // 撑宽；末行不足三项时仍与上方列对齐，不拉伸剩余卡片。
@@ -451,9 +666,9 @@ fn proxy_group_panel(
                     }),
                 ),
             );
-            if rendered < group.nodes.len() {
+            if rendered < total_visible {
                 let more_name = more_source.clone();
-                let remaining = group.nodes.len() - rendered;
+                let remaining = total_visible - rendered;
                 list = list.child(
                     div()
                         .id(SharedString::from(format!("proxy-more-{group_index}")))
@@ -478,14 +693,34 @@ fn proxy_group_panel(
         .into_any_element()
 }
 
-/// 生成展示用的原始下标，避免排序改变节点点击目标、持久化选择或缺失节点回退顺序。
-/// 有效延迟升序；未知/超时置后，同延迟与未知节点均保持配置原序。
-fn ordered_node_indices(
+/// 拆解代理页搜索关键词（空白分隔、大小写不敏感）。
+fn parse_proxy_search_tokens(query: &str) -> Vec<String> {
+    query.split_whitespace().map(str::to_lowercase).collect()
+}
+
+/// 大小写不敏感模糊匹配：空格分隔的多关键词须全部命中节点名称或协议类型之一。
+fn matches_proxy_node(node: &NodeSnapshot, tokens: &[String]) -> bool {
+    if tokens.is_empty() {
+        return true;
+    }
+    let name = node.name.to_lowercase();
+    let kind = node.kind.to_lowercase();
+    tokens
+        .iter()
+        .all(|token| name.contains(token) || kind.contains(token))
+}
+
+/// 先按搜索关键词筛选，再按需按有效延迟升序排列；始终保留原分组内真实下标，
+/// 确保点击切换节点和持久化记忆不受搜索或排序影响。
+fn filtered_ordered_node_indices(
     nodes: &[NodeSnapshot],
+    tokens: &[String],
     by_delay: bool,
     delay: impl Fn(&NodeSnapshot) -> Option<u64>,
 ) -> Vec<usize> {
-    let mut indices: Vec<_> = (0..nodes.len()).collect();
+    let mut indices: Vec<_> = (0..nodes.len())
+        .filter(|&index| matches_proxy_node(&nodes[index], tokens))
+        .collect();
     if by_delay {
         indices.sort_by_key(
             |&index| match delay(&nodes[index]).filter(|&value| value > 0) {
@@ -495,6 +730,16 @@ fn ordered_node_indices(
         );
     }
     indices
+}
+
+/// 生成展示用的原始下标，避免排序改变节点点击目标、持久化选择或缺失节点回退顺序。
+/// 有效延迟升序；未知/超时置后，同延迟与未知节点均保持配置原序。
+fn ordered_node_indices(
+    nodes: &[NodeSnapshot],
+    by_delay: bool,
+    delay: impl Fn(&NodeSnapshot) -> Option<u64>,
+) -> Vec<usize> {
+    filtered_ordered_node_indices(nodes, &[], by_delay, delay)
 }
 
 fn proxy_node_row(
@@ -639,6 +884,62 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn search_filter_matches_name_and_protocol_preserving_indices_and_delay_order() {
+        let nodes = vec![
+            NodeSnapshot {
+                name: "🇭🇰 香港 01 | IEPL".into(),
+                kind: "Vless".into(),
+                delay: Some(45),
+            },
+            NodeSnapshot {
+                name: "🇯🇵 日本 02 | 东京".into(),
+                kind: "Trojan".into(),
+                delay: Some(120),
+            },
+            NodeSnapshot {
+                name: "🇯🇵 日本 01 | 大阪".into(),
+                kind: "Vless".into(),
+                delay: Some(60),
+            },
+            NodeSnapshot {
+                name: "🇺🇸 美国 GPT".into(),
+                kind: "Hysteria2".into(),
+                delay: None,
+            },
+        ];
+
+        // 空白搜索返回全部节点原序。
+        let empty = parse_proxy_search_tokens("   ");
+        assert_eq!(
+            filtered_ordered_node_indices(&nodes, &empty, false, |node| node.delay),
+            [0, 1, 2, 3]
+        );
+
+        // 单关键词匹配中文名称并结合延迟升序，仍保留原下标（日本 01 在下标 2，日本 02 在下标 1）。
+        let jp = parse_proxy_search_tokens("日本");
+        assert_eq!(
+            filtered_ordered_node_indices(&nodes, &jp, true, |node| node.delay),
+            [2, 1]
+        );
+
+        // 多关键词 AND 组合：同时跨节点名称与协议类型大小写不敏感匹配。
+        let multi = parse_proxy_search_tokens("VLESS 日本");
+        assert_eq!(
+            filtered_ordered_node_indices(&nodes, &multi, false, |node| node.delay),
+            [2]
+        );
+
+        let ascii = parse_proxy_search_tokens("gpt hysteria2");
+        assert_eq!(
+            filtered_ordered_node_indices(&nodes, &ascii, true, |node| node.delay),
+            [3]
+        );
+
+        let none = parse_proxy_search_tokens("新加坡");
+        assert!(filtered_ordered_node_indices(&nodes, &none, false, |node| node.delay).is_empty());
     }
 
     #[test]

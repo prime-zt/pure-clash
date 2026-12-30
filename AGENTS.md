@@ -107,12 +107,12 @@
 ## TUN DNS policy
 
 - The baseline owns DNS while TUN is enabled. Windows sets `strict-route=true` so kernel WFP rules prevent multihomed DNS leakage; other platforms keep their existing routing policy. Strict routing can affect VirtualBox networking.
-- Explicitly list `udp://any:53` and `tcp://any:53`; pinned Mihomo 1.19.34 strips the protocol prefix and matches both protocols. This intercepts port 53 traffic passing through TUN, not arbitrary application DoH/DoT.
+- Explicitly list `udp://any:53` and `tcp://any:53`; pinned Mihomo 1.19.36 strips the protocol prefix and matches both protocols. This intercepts port 53 traffic passing through TUN, not arbitrary application DoH/DoT.
 - Ordinary queries use `https://1.1.1.1/dns-query` and `https://8.8.8.8/dns-query`. `respect-rules=true` routes DoH connections according to the mode and upstream destination-IP rules. Global follows GLOBAL; explicit DIRECT rules still apply. Do not claim all DNS is forced through a proxy.
 - `default-nameserver` and `proxy-server-nameserver` use direct encrypted `https://223.5.5.5/dns-query` for bootstrap/node hostname lookup without recursive proxy resolution. They are not fallback resolvers for failed ordinary queries.
 - TUN replaces subscription DNS; disabling TUN restores subscription DNS. Browser DoH/DoT remains ordinary routed traffic.
 - `cargo test tun_dns_uses_proxy_and_does_not_fall_back_to_bootstrap -- --ignored` checks the bundled kernel and rule/global DoH routing without system TUN. Windows WFP, multihomed routing, and the real test website still need device testing.
-- References: official Mihomo DNS/TUN documentation and v1.19.34 `config/config.go`, `tunnel/dns_dialer.go`, and `listener/sing_tun/{server,dns}.go`.
+- References: official Mihomo DNS/TUN documentation and v1.19.36 `config/config.go`, `tunnel/dns_dialer.go`, and `listener/sing_tun/{server,dns}.go`.
 
 ## System proxy and desktop integration
 

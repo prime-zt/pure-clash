@@ -87,38 +87,40 @@ impl Render for TrayPopover {
             SharedString::from(format!("{outbound_group} · {outbound_node}"))
         };
 
-        div()
-            .id("tray-popover-root")
-            .size_full()
-            .p_4()
-            .bg(palette.surface)
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(render_header(
-                core_state,
-                system_proxy,
-                tun_state,
-                decor,
-                palette,
-            ))
-            .child(render_traffic_panel(
-                down_speed,
-                up_speed,
-                download_total,
-                upload_total,
-                samples,
-                palette,
-            ))
-            .child(render_outbound_strip(
-                outbound_text,
-                connection_count,
-                running,
-                palette,
-            ))
-            .child(render_mode_switcher(mode, mode_operable, palette, cx))
-            .child(render_footer(palette, cx))
+        crate::platform::apply_ui_font(
+            div()
+                .id("tray-popover-root")
+                .size_full()
+                .p_4()
+                .bg(palette.surface)
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(render_header(
+                    core_state,
+                    system_proxy,
+                    tun_state,
+                    decor,
+                    palette,
+                ))
+                .child(render_traffic_panel(
+                    down_speed,
+                    up_speed,
+                    download_total,
+                    upload_total,
+                    samples,
+                    palette,
+                ))
+                .child(render_outbound_strip(
+                    outbound_text,
+                    connection_count,
+                    running,
+                    palette,
+                ))
+                .child(render_mode_switcher(mode, mode_operable, palette, cx))
+                .child(render_footer(palette, cx)),
+        )
     }
 }
 

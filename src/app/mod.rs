@@ -10,7 +10,10 @@ use crate::{
         ICON_MESSAGE, ICON_SETTINGS,
     },
     config::{
-        AppConfig, CustomListener, Language, LoadedConfig, ProfileMeta, ThemePreset, TunStack,
+        AppConfig, BypassParseError, COMMON_LAN_TUN_EXCLUDES, CustomListener, Language,
+        LoadedConfig, ProfileMeta, ThemePreset, TunExcludeParseError, TunStack,
+        default_system_proxy_bypass, parse_system_proxy_bypass_entries,
+        parse_tun_route_exclude_entries,
     },
     kernel::is_available,
     mihomo::{
@@ -280,6 +283,12 @@ pub(crate) struct PureClash {
     proxy_error: Option<String>,
     /// controller 返回的真实策略组快照；内核未运行时为空。
     groups: Vec<GroupSnapshot>,
+    /// 代理页节点搜索框实体；支持按节点名称或协议类型实时模糊筛选。
+    proxies_search: Entity<TextInput>,
+    /// 监听代理搜索框输入变更：重置临时折叠状态并即时刷新分组列表。
+    _proxies_search_observer: gpui::Subscription,
+    /// 搜索筛选期间用户手动折叠的分组名；修改关键词或清空搜索时自动重置，不覆盖常规折叠状态。
+    proxies_search_collapsed: std::collections::HashSet<String>,
     /// 缓存配置中的分组顺序；后台同步只读 controller，不重复解析整份 YAML。
     proxy_group_order: Option<Vec<String>>,
     /// 运行配置请求失败边沿标记；与连接轮询独立，避免一条请求吞掉另一条日志。
@@ -332,6 +341,27 @@ pub(crate) struct PureClash {
     profile_form_interval: Entity<TextInput>,
     /// 登录自启、系统代理与 TUN 的操作失败提示，展示在设置页与概览页。
     integration_error: Option<String>,
+    /// 设置页“系统代理绕过”面板是否展开；默认收起以保持设置页紧凑。
+    proxy_bypass_open: bool,
+    /// 设置页添加系统代理绕过条目的输入框。
+    proxy_bypass_input: Entity<TextInput>,
+    _proxy_bypass_input_observer: gpui::Subscription,
+    /// 系统代理绕过条目的输入校验或保存错误提示。
+    proxy_bypass_error: Option<String>,
+    /// 设置页“TUN 路由排除”面板是否展开；默认收起以保持设置页紧凑。
+    tun_exclude_open: bool,
+    /// 设置页添加 TUN 路由排除网段的输入框。
+    tun_exclude_input: Entity<TextInput>,
+    _tun_exclude_input_observer: gpui::Subscription,
+    /// TUN 路由排除条目的输入校验或配置保存错误提示。
+    tun_exclude_error: Option<String>,
+    /// 设置页“界面字体”选择器是否展开；默认收起以保持设置页紧凑。
+    font_picker_open: bool,
+    /// 字体选择器搜索框实体，实时筛选系统已安装字体列表。
+    font_search_input: Entity<TextInput>,
+    _font_search_observer: gpui::Subscription,
+    /// 首次展开字体选择器时懒加载并缓存的系统字体列表，避免启动期额外扫描开销。
+    available_fonts: Option<Vec<String>>,
     /// 当前已安装 Geo 数据的官方提交与更新时间。
     geodata_info: GeodataInfo,
     /// 设置页手动更新 Geo 数据的后台忙态。
@@ -420,6 +450,10 @@ impl PureClash {
                 baseline.tun_stack = config.tun_stack;
                 baseline_dirty = true;
             }
+            if baseline.tun_route_exclude_address != config.tun_route_exclude_address {
+                baseline.tun_route_exclude_address = config.tun_route_exclude_address.clone();
+                baseline_dirty = true;
+            }
             if baseline.listeners != config.listeners {
                 baseline.listeners = config.listeners.clone();
                 baseline_dirty = true;
@@ -466,6 +500,18 @@ impl PureClash {
             }
         }
 
+        let proxies_search = cx.new(|cx| TextInput::new(t!("proxy.search_placeholder"), cx));
+        // 仅在搜索文本实际变化时重置搜索期折叠覆盖，避免点击输入框或移动光标误展开已折叠分组。
+        let mut last_proxies_search = String::new();
+        let _proxies_search_observer = cx.observe(&proxies_search, move |this, input, cx| {
+            let current = input.read(cx).content();
+            if current != last_proxies_search {
+                last_proxies_search.clear();
+                last_proxies_search.push_str(current);
+                this.proxies_search_collapsed.clear();
+                cx.notify();
+            }
+        });
         let connections_search =
             cx.new(|cx| TextInput::new(t!("connections.search_placeholder"), cx));
         let _connections_search_observer = cx.observe(&connections_search, |_, _, cx| cx.notify());
@@ -476,6 +522,36 @@ impl PureClash {
             cx.new(|cx| TextInput::new(t!("profiles.interval_placeholder"), cx));
         let listener_form_name = cx.new(|cx| TextInput::new(t!("settings.listener_name"), cx));
         let listener_form_port = cx.new(|cx| TextInput::new("7891", cx));
+        let proxy_bypass_input =
+            cx.new(|cx| TextInput::new(t!("settings.proxy_bypass_placeholder"), cx));
+        let mut last_proxy_bypass_input = String::new();
+        let _proxy_bypass_input_observer =
+            cx.observe(&proxy_bypass_input, move |this, input, cx| {
+                let current = input.read(cx).content();
+                if current != last_proxy_bypass_input {
+                    last_proxy_bypass_input.clear();
+                    last_proxy_bypass_input.push_str(current);
+                    if this.proxy_bypass_error.take().is_some() {
+                        cx.notify();
+                    }
+                }
+            });
+        let tun_exclude_input =
+            cx.new(|cx| TextInput::new(t!("settings.tun_exclude_placeholder"), cx));
+        let mut last_tun_exclude_input = String::new();
+        let _tun_exclude_input_observer = cx.observe(&tun_exclude_input, move |this, input, cx| {
+            let current = input.read(cx).content();
+            if current != last_tun_exclude_input {
+                last_tun_exclude_input.clear();
+                last_tun_exclude_input.push_str(current);
+                if this.tun_exclude_error.take().is_some() {
+                    cx.notify();
+                }
+            }
+        });
+        let font_search_input =
+            cx.new(|cx| TextInput::new(t!("settings.font_search_placeholder"), cx));
+        let _font_search_observer = cx.observe(&font_search_input, |_, _, cx| cx.notify());
         let profiles = config.profiles.clone();
         let (autostart_enabled, autostart_available) = match autostart_status() {
             Ok(AutoStartStatus::Enabled) => (true, true),
@@ -517,6 +593,9 @@ impl PureClash {
             node_switching: false,
             proxy_error: None,
             groups: Vec::new(),
+            proxies_search,
+            _proxies_search_observer,
+            proxies_search_collapsed: std::collections::HashSet::new(),
             proxy_group_order: None,
             runtime_state_failing: false,
             connections_failing: false,
@@ -545,6 +624,18 @@ impl PureClash {
             editing_profile_index: None,
             profile_form_interval,
             integration_error: None,
+            proxy_bypass_open: false,
+            proxy_bypass_input,
+            _proxy_bypass_input_observer,
+            proxy_bypass_error: None,
+            tun_exclude_open: false,
+            tun_exclude_input,
+            _tun_exclude_input_observer,
+            tun_exclude_error: None,
+            font_picker_open: false,
+            font_search_input,
+            _font_search_observer,
+            available_fonts: None,
             geodata_info,
             geodata_updating: false,
             geodata_status: None,
@@ -1068,6 +1159,43 @@ impl PureClash {
         .detach();
     }
 
+    /// 展开或收起设置页中的界面字体选择器；首次展开时懒加载系统已安装字体列表。
+    pub(super) fn toggle_font_picker(&mut self, cx: &mut Context<Self>) {
+        self.font_picker_open = !self.font_picker_open;
+        if self.font_picker_open && self.available_fonts.is_none() {
+            self.available_fonts = Some(crate::platform::list_ui_font_families(cx));
+        }
+        cx.notify();
+    }
+
+    /// 清空字体选择器中的搜索词。
+    pub(super) fn clear_font_search(&mut self, cx: &mut Context<Self>) {
+        self.font_search_input
+            .update(cx, |input, cx| input.set_content(String::new(), cx));
+        cx.notify();
+    }
+
+    /// 设置自定义界面字体并即时生效；`None` 表示恢复自动默认，落盘失败时完整回滚。
+    pub(super) fn set_font_family(&mut self, family: Option<String>, cx: &mut Context<Self>) {
+        let normalized = crate::config::normalize_font_family(family.as_deref());
+        if self.config.font_family == normalized {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.config.font_family, normalized);
+        if let Err(error) = self.config.save(&self.paths.config_file) {
+            self.config.font_family = previous;
+            log_warn!("app", "保存界面字体配置失败：{error:#}");
+            return;
+        }
+        crate::platform::set_ui_font_family(self.config.font_family.as_deref(), cx);
+        log_info!(
+            "app",
+            "界面字体已切换为 {}",
+            self.config.font_family.as_deref().unwrap_or("自动默认")
+        );
+        cx.notify();
+    }
+
     /// 切换主题预设并立即持久化；写入失败时完整回滚，保留当前明暗模式。
     fn set_theme_preset(&mut self, preset: ThemePreset, cx: &mut Context<Self>) {
         if self.config.theme_preset == preset {
@@ -1184,8 +1312,20 @@ impl PureClash {
         // 输入框占位文案在实体创建时固定，语言切换后按新 locale 更新。
         self.profile_form_name = cx.new(|cx| TextInput::new(t!("profiles.name_placeholder"), cx));
         self.profile_form_url = cx.new(|cx| TextInput::new(t!("profiles.url_placeholder"), cx));
+        self.proxies_search.update(cx, |input, cx| {
+            input.set_placeholder(t!("proxy.search_placeholder"), cx);
+        });
         self.connections_search.update(cx, |input, cx| {
             input.set_placeholder(t!("connections.search_placeholder"), cx);
+        });
+        self.proxy_bypass_input.update(cx, |input, cx| {
+            input.set_placeholder(t!("settings.proxy_bypass_placeholder"), cx);
+        });
+        self.tun_exclude_input.update(cx, |input, cx| {
+            input.set_placeholder(t!("settings.tun_exclude_placeholder"), cx);
+        });
+        self.font_search_input.update(cx, |input, cx| {
+            input.set_placeholder(t!("settings.font_search_placeholder"), cx);
         });
         cx.notify();
     }
@@ -1886,6 +2026,14 @@ impl PureClash {
         cx.notify();
     }
 
+    /// 清空代理页节点搜索筛选关键词，并恢复原有分组折叠状态。
+    fn clear_proxies_search(&mut self, cx: &mut Context<Self>) {
+        self.proxies_search_collapsed.clear();
+        self.proxies_search
+            .update(cx, |input, cx| input.set_content(String::new(), cx));
+        cx.notify();
+    }
+
     /// 清空连接页搜索筛选关键词。
     fn clear_connections_search(&mut self, cx: &mut Context<Self>) {
         self.connections_search
@@ -2015,6 +2163,19 @@ impl PureClash {
             .get(&group.name)
             .copied()
             .unwrap_or_else(|| group_auto_expanded(&self.groups, &group.name))
+    }
+
+    /// 搜索筛选期间分组默认展开，便于直接查看匹配结果；用户手动收起记录在独立集合中。
+    fn group_expanded_in_search(&self, group: &GroupSnapshot) -> bool {
+        !self.proxies_search_collapsed.contains(&group.name)
+    }
+
+    /// 搜索筛选期间点击分组标题切换临时折叠，不影响常规模式下的 `group_expanded`。
+    fn toggle_group_expanded_in_search(&mut self, name: String, cx: &mut Context<Self>) {
+        if !self.proxies_search_collapsed.remove(&name) {
+            self.proxies_search_collapsed.insert(name);
+        }
+        cx.notify();
     }
 
     /// 点击分组标题切换折叠；手动状态跨刷新保留，切换配置后按组名继续生效。
@@ -2169,13 +2330,134 @@ impl PureClash {
         let (http_addr, socks_addr) = self.current_proxy_endpoints();
         log_info!(
             "proxy",
-            "开启系统代理（HTTP: {http_addr}, SOCKS: {:?}）",
-            socks_addr
+            "开启系统代理（HTTP: {http_addr}, SOCKS: {:?}, 绕过 {} 项）",
+            socks_addr,
+            self.config.system_proxy_bypass.len()
         );
-        enable_system_proxy(&self.paths, &http_addr, socks_addr.as_deref())?;
+        enable_system_proxy(
+            &self.paths,
+            &http_addr,
+            socks_addr.as_deref(),
+            &self.config.system_proxy_bypass,
+        )?;
         self.integration_error = None;
         self.system_proxy = true;
         Ok(())
+    }
+
+    /// 展开或收起设置页中的系统代理绕过编辑区。
+    pub(super) fn toggle_proxy_bypass_panel(&mut self, cx: &mut Context<Self>) {
+        self.proxy_bypass_open = !self.proxy_bypass_open;
+        self.proxy_bypass_error = None;
+        cx.notify();
+    }
+
+    /// 从输入框解析并追加一条或多条系统代理绕过规则；系统代理开启时立即同步到操作系统。
+    pub(super) fn add_proxy_bypass_entries(&mut self, cx: &mut Context<Self>) {
+        let raw = self.proxy_bypass_input.read(cx).content().to_owned();
+        let parsed = match parse_system_proxy_bypass_entries(&raw) {
+            Ok(entries) => entries,
+            Err(error) => {
+                self.proxy_bypass_error = Some(match error {
+                    BypassParseError::Empty => t!("settings.proxy_bypass_err_empty").into_owned(),
+                    BypassParseError::TooLong(item) => {
+                        t!("settings.proxy_bypass_err_too_long", item = item).into_owned()
+                    }
+                    BypassParseError::InvalidChars(item) => {
+                        t!("settings.proxy_bypass_err_invalid", item = item).into_owned()
+                    }
+                });
+                cx.notify();
+                return;
+            }
+        };
+
+        let mut next = self.config.system_proxy_bypass.clone();
+        for entry in parsed {
+            if !next
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&entry))
+            {
+                next.push(entry);
+            }
+        }
+        if self.commit_proxy_bypass(next, cx) {
+            self.proxy_bypass_input
+                .update(cx, |input, cx| input.set_content(String::new(), cx));
+        }
+    }
+
+    /// 删除指定下标的系统代理绕过条目；系统代理开启时立即同步生效。
+    pub(super) fn remove_proxy_bypass_entry(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.config.system_proxy_bypass.len() {
+            return;
+        }
+        let mut next = self.config.system_proxy_bypass.clone();
+        next.remove(index);
+        self.commit_proxy_bypass(next, cx);
+    }
+
+    /// 一键清空全部系统代理绕过条目；系统代理开启时立即同步生效。
+    pub(super) fn clear_proxy_bypass_entries(&mut self, cx: &mut Context<Self>) {
+        if self.config.system_proxy_bypass.is_empty() {
+            return;
+        }
+        self.commit_proxy_bypass(Vec::new(), cx);
+    }
+
+    /// 将系统代理绕过列表恢复为内置默认局域网与回环项；系统代理开启时立即同步生效。
+    pub(super) fn reset_proxy_bypass_defaults(&mut self, cx: &mut Context<Self>) {
+        self.commit_proxy_bypass(default_system_proxy_bypass(), cx);
+    }
+
+    /// 持久化新的系统代理绕过列表，并在系统代理开启期间即时刷新操作系统绕过设置。
+    fn commit_proxy_bypass(&mut self, next: Vec<String>, cx: &mut Context<Self>) -> bool {
+        if self.config.system_proxy_bypass == next {
+            if self.proxy_bypass_error.take().is_some() {
+                cx.notify();
+            }
+            return true;
+        }
+
+        let previous = std::mem::replace(&mut self.config.system_proxy_bypass, next);
+        if let Err(error) = self.config.save(&self.paths.config_file) {
+            self.config.system_proxy_bypass = previous;
+            log_error!("proxy", "保存系统代理绕过配置失败：{error:#}");
+            self.proxy_bypass_error = Some(concise_error(&format!("{error:#}"), 160));
+            cx.notify();
+            return false;
+        }
+
+        if self.system_proxy {
+            let (http_addr, socks_addr) = self.current_proxy_endpoints();
+            if let Err(error) = set_system_proxy_endpoints(
+                &http_addr,
+                socks_addr.as_deref(),
+                &self.config.system_proxy_bypass,
+            ) {
+                // 实时刷新系统代理失败时回退内存与磁盘配置，确保界面与系统实际生效状态一致。
+                self.config.system_proxy_bypass = previous;
+                if let Err(restore_error) = self.config.save(&self.paths.config_file) {
+                    log_error!("proxy", "回退系统代理绕过配置失败：{restore_error:#}");
+                }
+                log_error!("proxy", "实时刷新系统代理绕过列表失败：{error:#}");
+                let message = system_proxy_error(&error);
+                self.proxy_bypass_error = Some(message.clone());
+                self.integration_error = Some(message);
+                cx.notify();
+                return false;
+            }
+            self.integration_error = None;
+        }
+
+        self.proxy_bypass_error = None;
+        log_info!(
+            "proxy",
+            "系统代理绕过列表已更新（共 {} 项）",
+            self.config.system_proxy_bypass.len()
+        );
+        cx.notify();
+        true
     }
 
     /// 开关系统代理：启用要求内核运行中；关闭恢复托管前的用户设置。
@@ -2417,6 +2699,183 @@ impl PureClash {
         cx.notify();
     }
 
+    /// 展开或收起设置页中的 TUN 路由排除编辑区。
+    pub(super) fn toggle_tun_exclude_panel(&mut self, cx: &mut Context<Self>) {
+        self.tun_exclude_open = !self.tun_exclude_open;
+        self.tun_exclude_error = None;
+        cx.notify();
+    }
+
+    /// 解析并追加 TUN 路由排除网段（仅支持 IP/CIDR，裸 IP 自动补全 `/32` 或 `/128`）。
+    pub(super) fn add_tun_route_exclude_entries(&mut self, cx: &mut Context<Self>) {
+        if !self.tun_stack_operable() {
+            return;
+        }
+        let raw = self.tun_exclude_input.read(cx).content().to_owned();
+        let parsed = match parse_tun_route_exclude_entries(&raw) {
+            Ok(entries) => entries,
+            Err(error) => {
+                self.tun_exclude_error = Some(match error {
+                    TunExcludeParseError::Empty => {
+                        t!("settings.tun_exclude_err_empty").into_owned()
+                    }
+                    TunExcludeParseError::InvalidCidr(item) => {
+                        t!("settings.tun_exclude_err_invalid", item = item).into_owned()
+                    }
+                });
+                cx.notify();
+                return;
+            }
+        };
+
+        let mut next = self.config.tun_route_exclude_address.clone();
+        for entry in parsed {
+            if !next
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&entry))
+            {
+                next.push(entry);
+            }
+        }
+        if self.commit_tun_route_exclude(next, cx) {
+            self.tun_exclude_input
+                .update(cx, |input, cx| input.set_content(String::new(), cx));
+        }
+    }
+
+    /// 删除指定下标的 TUN 路由排除网段；TUN 开启时经 `-t` 校验并重启内核生效。
+    pub(super) fn remove_tun_route_exclude_entry(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.tun_stack_operable() || index >= self.config.tun_route_exclude_address.len() {
+            return;
+        }
+        let mut next = self.config.tun_route_exclude_address.clone();
+        next.remove(index);
+        self.commit_tun_route_exclude(next, cx);
+    }
+
+    /// 一键清空全部 TUN 路由排除网段；TUN 开启时经 `-t` 校验并重启内核生效。
+    pub(super) fn clear_tun_route_exclude_entries(&mut self, cx: &mut Context<Self>) {
+        if !self.tun_stack_operable() || self.config.tun_route_exclude_address.is_empty() {
+            return;
+        }
+        self.commit_tun_route_exclude(Vec::new(), cx);
+    }
+
+    /// 一键追加常用局域网 CIDR（RFC 1918 私网 + IPv6 ULA），自动跳过已存在项。
+    pub(super) fn add_common_lan_tun_excludes(&mut self, cx: &mut Context<Self>) {
+        if !self.tun_stack_operable() {
+            return;
+        }
+        let mut next = self.config.tun_route_exclude_address.clone();
+        for cidr in COMMON_LAN_TUN_EXCLUDES {
+            if !next
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(cidr))
+            {
+                next.push(cidr.to_owned());
+            }
+        }
+        self.commit_tun_route_exclude(next, cx);
+    }
+
+    /// 持久化 TUN 路由排除列表并同步本地基线；
+    /// TUN 未开启时不打扰普通内核，TUN 已开启时先走同版本内核 `-t` 终审并原子落盘，再重启生效。
+    fn commit_tun_route_exclude(&mut self, next: Vec<String>, cx: &mut Context<Self>) -> bool {
+        if self.config.tun_route_exclude_address == next {
+            self.tun_exclude_error = None;
+            cx.notify();
+            return true;
+        }
+        let Some(previous_baseline) = self.baseline.clone() else {
+            log_warn!("tun", "拒绝更新 TUN 路由排除：本地基线不可用");
+            self.tun_exclude_error = Some(t!("app.baseline_missing").into_owned());
+            cx.notify();
+            return false;
+        };
+
+        let previous_list = self.config.tun_route_exclude_address.clone();
+        let mut desired_baseline = previous_baseline.clone();
+        desired_baseline.tun_route_exclude_address = next.clone();
+
+        if !self.tun_configured {
+            // TUN 未启用时 runtime.yaml 不含 route-exclude-address，只需落盘 app.json 与内存基线。
+            self.config.tun_route_exclude_address = next;
+            if let Err(error) = self.config.save(&self.paths.config_file) {
+                self.config.tun_route_exclude_address = previous_list;
+                log_warn!("tun", "保存 TUN 路由排除设置失败：{error:#}");
+                self.tun_exclude_error = Some(concise_error(&format!("{error:#}"), 160));
+                cx.notify();
+                return false;
+            }
+            self.baseline = Some(desired_baseline);
+            self.tun_exclude_error = None;
+            log_info!(
+                "tun",
+                "TUN 路由排除已更新（共 {} 项，将在下次开启 TUN 时生效）",
+                self.config.tun_route_exclude_address.len()
+            );
+            cx.notify();
+            return true;
+        }
+
+        // TUN 已启用：先合并并用锁定内核 `-t` 校验，不通过时不触碰磁盘与运行中内核。
+        let runtime = match profile::prepare_runtime(
+            &self.paths,
+            Some(&desired_baseline),
+            &self.config.mihomo_version,
+            self.active_profile.as_deref(),
+        ) {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                log_error!("tun", "更新 TUN 路由排除前配置校验失败：{error:#}");
+                self.tun_exclude_error = Some(concise_error(&format!("{error:#}"), 180));
+                cx.notify();
+                return false;
+            }
+        };
+
+        self.config.tun_route_exclude_address = next;
+        if let Err(error) = self.config.save(&self.paths.config_file) {
+            self.config.tun_route_exclude_address = previous_list;
+            log_error!("tun", "保存 TUN 路由排除设置失败：{error:#}");
+            self.tun_exclude_error = Some(concise_error(&format!("{error:#}"), 160));
+            cx.notify();
+            return false;
+        }
+        if let Err(error) = save_baseline(&self.paths, &desired_baseline) {
+            self.config.tun_route_exclude_address = previous_list;
+            let _ = self.config.save(&self.paths.config_file);
+            log_error!("tun", "写入 TUN 路由排除本地基线失败：{error:#}");
+            self.tun_exclude_error = Some(concise_error(&format!("{error:#}"), 160));
+            cx.notify();
+            return false;
+        }
+        if let Err(error) = write_runtime(&self.paths, &runtime) {
+            self.config.tun_route_exclude_address = previous_list;
+            let _ = self.config.save(&self.paths.config_file);
+            let _ = save_baseline(&self.paths, &previous_baseline);
+            log_error!("tun", "写入 TUN 路由排除运行时配置失败：{error:#}");
+            self.tun_exclude_error = Some(concise_error(&format!("{error:#}"), 160));
+            cx.notify();
+            return false;
+        }
+
+        self.baseline = Some(desired_baseline);
+        self.tun_state = SwitchState::Off;
+        self.tun_exclude_error = None;
+        self.integration_error = None;
+        log_info!(
+            "tun",
+            "TUN 路由排除已更新（共 {} 项），重启内核生效",
+            self.config.tun_route_exclude_address.len()
+        );
+        if self.core_active() {
+            self.restart_core(cx);
+        }
+        cx.notify();
+        true
+    }
+
     /// 强制进程名开关：app.json 先行持久化，基线与 runtime 走同一 `-t` 事务；
     /// 运行中的内核经 controller 热切换，不重启进程、不断开存量连接。
     fn toggle_find_process(&mut self, cx: &mut Context<Self>) {
@@ -2625,7 +3084,11 @@ impl PureClash {
                 "刷新系统代理指向（HTTP: {http_addr}, SOCKS: {:?}）",
                 socks_addr
             );
-            if let Err(error) = set_system_proxy_endpoints(&http_addr, socks_addr.as_deref()) {
+            if let Err(error) = set_system_proxy_endpoints(
+                &http_addr,
+                socks_addr.as_deref(),
+                &self.config.system_proxy_bypass,
+            ) {
                 log_error!("proxy", "重载监听后刷新系统代理失败：{error:#}");
                 self.integration_error = Some(system_proxy_error(&error));
             }
@@ -3962,6 +4425,7 @@ fn enable_system_proxy(
     paths: &AppPaths,
     http_server: &str,
     socks_server: Option<&str>,
+    bypass: &[String],
 ) -> anyhow::Result<()> {
     let snapshot = capture_system_proxy().inspect_err(|error| {
         log_error!("proxy", "捕获用户既有系统代理设置失败：{error:#}");
@@ -3971,7 +4435,7 @@ fn enable_system_proxy(
     save_system_proxy_state(paths, &snapshot).inspect_err(|error| {
         log_error!("proxy", "系统代理托管状态文件落盘失败：{error:#}");
     })?;
-    if let Err(apply_error) = set_system_proxy_endpoints(http_server, socks_server) {
+    if let Err(apply_error) = set_system_proxy_endpoints(http_server, socks_server, bypass) {
         log_error!("proxy", "写入系统代理设置失败：{apply_error:#}");
         match restore_system_proxy(&snapshot) {
             Ok(()) => clear_system_proxy_state(paths),

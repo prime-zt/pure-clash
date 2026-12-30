@@ -17,17 +17,28 @@
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::process::Command;
+use std::sync::{OnceLock, RwLock};
 
 use gpui::{App, FontFallbacks, FontWeight, SharedString, Styled, font};
 
-/// Linux 桌面优先选用的 UI 主字体（按中日韩与西文覆盖质量排序）。
+/// Linux 桌面优先选用的 UI 主字体（当 `fc-match` 不可用或未命中时的兜底候选，按中日韩与西文覆盖排序）。
 const PREFERRED_UI_FAMILIES: &[&str] = &[
     "Noto Sans CJK SC",
+    "Source Han Sans SC",
+    "Source Han Sans CN",
+    "HarmonyOS Sans SC",
+    "Sarasa UI SC",
+    "Sarasa Gothic SC",
+    "WenQuanYi Micro Hei",
+    "WenQuanYi Zen Hei",
     "Noto Sans",
     "Ubuntu",
     "Cantarell",
+    "Inter",
+    "Liberation Sans",
     "DejaVu Sans",
+    "IBM Plex Sans",
 ];
 
 /// Linux 显式字体回退链候选：将 `Noto Color Emoji` 置于 `FreeSans` 之前以拦截旗帜与 Emoji，
@@ -35,13 +46,18 @@ const PREFERRED_UI_FAMILIES: &[&str] = &[
 const FALLBACK_CANDIDATES: &[&str] = &[
     "Noto Color Emoji",
     "Noto Sans CJK SC",
+    "Source Han Sans SC",
+    "Source Han Sans CN",
     "Noto Sans CJK TC",
+    "Sarasa UI SC",
     "WenQuanYi Micro Hei",
+    "WenQuanYi Zen Hei",
     "Noto Sans",
     "DejaVu Sans",
 ];
 
-/// 常见发行版（Debian/Ubuntu、Arch、Fedora/RHEL、openSUSE 等）的 `NotoColorEmoji.ttf` 路径。
+/// 常见发行版（Debian/Ubuntu、Arch、Fedora/RHEL、openSUSE 等）的 `NotoColorEmoji.ttf` 路径；
+/// NixOS 等非常规目录额外通过 `fc-match` 动态探测。
 const NOTO_COLOR_EMOJI_PATHS: &[&str] = &[
     "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
     "/usr/share/fonts/noto/NotoColorEmoji.ttf",
@@ -56,16 +72,28 @@ struct LinuxUiFontConfig {
     fallbacks: Option<FontFallbacks>,
 }
 
-static UI_FONT_CONFIG: OnceLock<LinuxUiFontConfig> = OnceLock::new();
+static EMOJI_PATCH_INIT: OnceLock<()> = OnceLock::new();
+static UI_FONT_CONFIG: RwLock<Option<LinuxUiFontConfig>> = RwLock::new(None);
 
 /// 启动期向 GPUI 注册修补后的 `Noto Color Emoji` 并解析 Linux 主界面字体与回退链。
-pub(crate) fn configure_fonts(cx: &mut App) {
-    let _ = UI_FONT_CONFIG.get_or_init(|| init_linux_fonts(cx));
+pub(crate) fn configure_fonts(cx: &mut App, preferred_family: Option<&str>) {
+    EMOJI_PATCH_INIT.get_or_init(|| register_patched_noto_emoji(cx));
+    set_ui_font_family(preferred_family, cx);
+}
+
+/// 切换 Linux 界面主字体并重建回退链；保留 Emoji 与 CJK 回退，避免选纯英文字体后中文乱码或丢字重。
+pub(crate) fn set_ui_font_family(preferred_family: Option<&str>, cx: &mut App) {
+    let config = build_linux_font_config(cx, preferred_family);
+    if let Ok(mut guard) = UI_FONT_CONFIG.write() {
+        *guard = Some(config);
+    }
 }
 
 /// 为根容器或独立浮层设置 Linux 主字体与 Emoji/CJK 回退链，避免退回缺失的 `.SystemUIFont`。
 pub(crate) fn apply_ui_font<T: Styled>(mut element: T) -> T {
-    if let Some(config) = UI_FONT_CONFIG.get() {
+    if let Ok(guard) = UI_FONT_CONFIG.read()
+        && let Some(config) = guard.as_ref()
+    {
         let style = element.text_style();
         if let Some(family) = &config.family {
             style.font_family = Some(family.clone());
@@ -77,9 +105,8 @@ pub(crate) fn apply_ui_font<T: Styled>(mut element: T) -> T {
     element
 }
 
-fn init_linux_fonts(cx: &mut App) -> LinuxUiFontConfig {
+fn register_patched_noto_emoji(cx: &mut App) {
     let text_system = cx.text_system();
-
     if let Some(path) = find_noto_color_emoji_path() {
         match std::fs::read(&path) {
             Ok(bytes) => {
@@ -102,15 +129,41 @@ fn init_linux_fonts(cx: &mut App) -> LinuxUiFontConfig {
             }
         }
     }
+}
 
+fn build_linux_font_config(cx: &mut App, preferred_family: Option<&str>) -> LinuxUiFontConfig {
+    let text_system = cx.text_system();
     let installed = text_system.all_font_names();
-    let primary_family = select_primary_ui_family(&installed).map(SharedString::from);
+
+    let custom_family = crate::config::normalize_font_family(preferred_family).and_then(|req| {
+        match installed
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(&req))
+        {
+            Some(matched) => Some(SharedString::from(matched.clone())),
+            None => {
+                log_warn!(
+                    "app",
+                    "配置中的自定义字体 `{req}` 在当前 Linux 系统不可用，已回退自动选择"
+                );
+                None
+            }
+        }
+    });
+
+    let primary_family =
+        custom_family.or_else(|| select_primary_ui_family(&installed).map(SharedString::from));
     let fallback_list = build_fallback_list(&installed, primary_family.as_deref());
     let fallbacks = (!fallback_list.is_empty()).then(|| FontFallbacks::from_fonts(fallback_list));
 
-    // 预热主字体常用字重（400/500/600），确保用户回退链在首次渲染前完成绑定。
+    // 预热主字体常用字重（400/500/600/700），确保用户回退链在首次渲染前完成绑定。
     if let Some(primary) = &primary_family {
-        for weight in [FontWeight::NORMAL, FontWeight::MEDIUM, FontWeight::SEMIBOLD] {
+        for weight in [
+            FontWeight::NORMAL,
+            FontWeight::MEDIUM,
+            FontWeight::SEMIBOLD,
+            FontWeight::BOLD,
+        ] {
             let mut f = font(primary.clone());
             f.weight = weight;
             f.fallbacks = fallbacks.clone();
@@ -134,11 +187,58 @@ fn init_linux_fonts(cx: &mut App) -> LinuxUiFontConfig {
     }
 }
 
-fn select_primary_ui_family(installed: &[String]) -> Option<&'static str> {
-    PREFERRED_UI_FAMILIES
+/// 自动解析 Linux 默认 UI 字体：
+/// 1. 优先尊重系统 fontconfig 的 `sans-serif`（适配 NixOS `defaultFonts.sansSerif` 等定制环境）；
+/// 2. 其次按内置常见 CJK/无衬线候选表匹配；
+/// 3. 最后兜底选用首个可用的非 Emoji/符号字体，避免退回缺失的 `"IBM Plex Sans"` 导致丢字重。
+fn select_primary_ui_family(installed: &[String]) -> Option<String> {
+    let fc_family = query_fontconfig_sans_serif();
+    select_primary_ui_family_with_fc(installed, fc_family.as_deref())
+}
+
+fn select_primary_ui_family_with_fc(
+    installed: &[String],
+    fc_sans_serif: Option<&str>,
+) -> Option<String> {
+    if let Some(fc_family) = fc_sans_serif
+        && let Some(matched) = installed
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(fc_family))
+    {
+        return Some(matched.clone());
+    }
+
+    if let Some(preferred) = PREFERRED_UI_FAMILIES
         .iter()
         .copied()
         .find(|candidate| installed.iter().any(|name| name == candidate))
+    {
+        return Some(preferred.to_owned());
+    }
+
+    installed
+        .iter()
+        .find(|name| {
+            let lower = name.to_ascii_lowercase();
+            !name.starts_with('.')
+                && !name.starts_with('@')
+                && !lower.contains("emoji")
+                && !lower.contains("symbol")
+                && !lower.contains("dingbat")
+        })
+        .cloned()
+}
+
+fn query_fontconfig_sans_serif() -> Option<String> {
+    let output = Command::new("fc-match")
+        .args(["-f", "%{family[0]}\n", "sans-serif"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let family = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (!family.is_empty()).then_some(family)
 }
 
 fn build_fallback_list(installed: &[String], primary: Option<&str>) -> Vec<String> {
@@ -146,7 +246,8 @@ fn build_fallback_list(installed: &[String], primary: Option<&str>) -> Vec<Strin
         .iter()
         .copied()
         .filter(|&candidate| {
-            Some(candidate) != primary && installed.iter().any(|name| name == candidate)
+            !primary.is_some_and(|p| p.eq_ignore_ascii_case(candidate))
+                && installed.iter().any(|name| name == candidate)
         })
         .map(str::to_owned)
         .collect()
@@ -156,6 +257,23 @@ fn find_noto_color_emoji_path() -> Option<PathBuf> {
     for candidate in NOTO_COLOR_EMOJI_PATHS {
         let path = Path::new(candidate);
         if path.is_file() {
+            return Some(path.to_path_buf());
+        }
+    }
+    // NixOS / Guix 等系统的字体位于 /nix/store 等非标准路径，通过 fc-match 精准定位。
+    if let Ok(output) = Command::new("fc-match")
+        .args(["-f", "%{file}\n", "Noto Color Emoji"])
+        .output()
+        && output.status.success()
+    {
+        let raw = String::from_utf8_lossy(&output.stdout);
+        let path = Path::new(raw.trim());
+        if path.is_file()
+            && path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case("NotoColorEmoji.ttf"))
+        {
             return Some(path.to_path_buf());
         }
     }
@@ -419,13 +537,27 @@ mod tests {
             "Noto Sans CJK SC".to_string(),
             "Ubuntu".to_string(),
         ];
-        let primary = select_primary_ui_family(&installed);
-        assert_eq!(primary, Some("Noto Sans CJK SC"));
+        // 无 fontconfig 首选时回落到内置候选优先级。
+        let primary = select_primary_ui_family_with_fc(&installed, None);
+        assert_eq!(primary.as_deref(), Some("Noto Sans CJK SC"));
 
-        let fallbacks = build_fallback_list(&installed, primary);
+        let fallbacks = build_fallback_list(&installed, primary.as_deref());
         assert_eq!(
             fallbacks,
             vec!["Noto Color Emoji".to_string(), "DejaVu Sans".to_string()]
+        );
+
+        // fontconfig 指定了已安装字体时（如 NixOS defaultFonts.sansSerif）应优先采用。
+        assert_eq!(
+            select_primary_ui_family_with_fc(&installed, Some("ubuntu")).as_deref(),
+            Some("Ubuntu")
+        );
+
+        // 既无 fontconfig 匹配也不在内置候选表中时，应跳过 Emoji 选用首个可用常规字体。
+        let custom_only = vec!["Noto Color Emoji".to_string(), "Custom Sans".to_string()];
+        assert_eq!(
+            select_primary_ui_family_with_fc(&custom_only, None).as_deref(),
+            Some("Custom Sans")
         );
     }
 
@@ -478,8 +610,8 @@ mod tests {
             .expect("add patched Noto Color Emoji");
 
         let all_names = text_system.all_font_names();
-        let primary = select_primary_ui_family(&all_names).unwrap_or("DejaVu Sans");
-        let fallback_list = build_fallback_list(&all_names, Some(primary));
+        let primary = select_primary_ui_family(&all_names).unwrap_or_else(|| "DejaVu Sans".into());
+        let fallback_list = build_fallback_list(&all_names, Some(primary.as_str()));
         let fallbacks = FontFallbacks::from_fonts(fallback_list);
 
         // 先加载一次 Noto Color Emoji，淘汰系统未修补的同名字体项。
@@ -488,7 +620,7 @@ mod tests {
             .expect("Noto Color Emoji should load without being removed");
 
         for weight in [FontWeight::NORMAL, FontWeight::MEDIUM, FontWeight::SEMIBOLD] {
-            let mut ui_font = font(primary);
+            let mut ui_font = font(primary.clone());
             ui_font.weight = weight;
             ui_font.fallbacks = Some(fallbacks.clone());
 
